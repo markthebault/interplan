@@ -48,7 +48,7 @@ func TestPlaybookListTOONAndJSON(t *testing.T) {
 
 func TestPlaybookAllIDsTOONAndJSON(t *testing.T) {
 	expectedTokens := map[string]string{
-		"diagram":    "data-interplan-diagram",
+		"diagram":    "data-review-id",
 		"table":      "<thead>",
 		"comparison": "data-interplan-question",
 		"plan":       "data-interplan-revisions",
@@ -92,10 +92,36 @@ func TestPlaybookAllIDsTOONAndJSON(t *testing.T) {
 				allChecks.WriteString(c.Instruction)
 				allChecks.WriteString("\n")
 			}
+			if strings.Contains(allChecks.String(), "data-interplan-diagram") {
+				t.Fatalf("Playbook %s must not reference unimplemented data-interplan-diagram:\n%s", id, allChecks.String())
+			}
 			if wantToken := expectedTokens[id]; !strings.Contains(allChecks.String(), wantToken) {
 				t.Fatalf("Playbook %s checks missing expected guidance token %q:\n%s", id, wantToken, allChecks.String())
 			}
 		})
+	}
+}
+
+func TestPlaybookInputIncludesExploreModeGuidance(t *testing.T) {
+	pb, err := getPlaybook("input")
+	if err != nil {
+		t.Fatalf("getPlaybook(input): %v", err)
+	}
+	var joined strings.Builder
+	for _, c := range pb.Playbook.Checks {
+		joined.WriteString(c.Instruction)
+		joined.WriteByte('\n')
+	}
+	text := joined.String()
+	for _, want := range []string{
+		`data-interplan-annotate="off"`,
+		"data-interplan-queue-key",
+		"data-interplan-question",
+		"data-interplan-action",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("input playbook missing %q:\n%s", want, text)
+		}
 	}
 }
 
