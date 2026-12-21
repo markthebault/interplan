@@ -4,201 +4,118 @@ Comparison against the Interplan feature specification sections.
 
 ## ✅ Fully Implemented
 
-### Core Infrastructure (Sections 4-6)
-- ✅ **CLI command normalization** - Bare HTML paths → `open`
+### Core Infrastructure
+- ✅ **CLI command normalization** - Bare HTML paths → `open`; flexible flag ordering before or after positional arguments
 - ✅ **Session store** - JSON persistence with atomic writes
 - ✅ **Session key derivation** - SHA256-based, stable per file
-- ✅ **State directory** - OS-appropriate paths (macOS/Linux/Windows)
+- ✅ **State directory** - OS-appropriate paths (macOS/Linux/Windows) for `state.json` and `server.json`
 - ✅ **TOON output** - Default format with `github.com/toon-format/toon-go`
 - ✅ **JSON output** - Via `--json` flag
 - ✅ **Session status tracking** - open, waiting, feedback, ended
+- ✅ **Network exposure** - `--expose-external` binds to `0.0.0.0` and returns a LAN URL
 
-### Commands (Section 5.1)
-- ✅ `interplan` - Session listing
-- ✅ `interplan <file>` - Alias for open
-- ✅ `interplan open <file>` - Open/resume session
-- ✅ `interplan poll <file>` - Long-poll for feedback
+### Commands
+- ✅ `interplan` / `interplan list` - Session listing
+- ✅ `interplan <file>` - Alias for `open`
+- ✅ `interplan open <file>` - Open/resume session (supports `--reopen`, `--no-open`, `--expose-external`)
+- ✅ `interplan poll <file>` - Event-driven long-poll for feedback (supports `--timeout-ms`, `--takeover`, `--agent-reply`, `--agent-reply-file`)
+- ✅ `interplan reply <file>` - Standalone agent reply to browser chat (`--agent-reply`, `--agent-reply-file <path|->`)
 - ✅ `interplan end <file>` - End session from agent
 - ✅ `interplan server` - Foreground server process
-- ❌ `interplan stop` - Stop background server (not implemented)
+- ✅ `interplan stop` - Authenticated graceful shutdown of background server (`--port`)
+- ✅ `interplan playbook [id]` - List playbooks or print guidance for `diagram`, `table`, `comparison`, `plan`, `code`, `input`, `slides`
+- ✅ `interplan design` - Print design source priority, fallback layout/typography/color rules, and opt-in HTML snippets
 - ❌ `interplan export <file>` - Export with inlined assets (not implemented)
 - ❌ `interplan share <file>` - Publish to hosting (not implemented)
-- ❌ `interplan playbook <id>` - Print guidance (not implemented)
-- ❌ `interplan design` - Print design guidance (not implemented)
 - ❌ `interplan setup hooks` - Install agent hooks (not implemented)
 
-### HTTP API (Section 7)
-- ✅ `GET /health` - Health check
+### HTTP API & Server Lifecycle (Protocol v3)
+- ✅ `GET /health` - Health check returning `protocol_version: 3`, `pid`, `port` (CLI accepts v2 and v3)
+- ✅ `POST /shutdown` - Token-authenticated (`X-Interplan-Token` from `server.json`) graceful shutdown
+- ✅ **Multi-session safe shutdown** - Ending a session only stops the server when no other sessions remain open
+- ✅ **Idle auto-shutdown** - `INTERPLAN_IDLE_TIMEOUT` (default `30m`; `0`/`off` disables) when no SSE clients, polls, or recent updates exist
+- ✅ **Event-driven `GET /api/poll`** - In-memory event hub with single-listener guard (`409 LISTENER_ACTIVE` / `LISTENER_REPLACED` + `?takeover=true`)
 - ✅ `POST /api/sessions` - Create/resume session
-- ✅ `GET /api/poll` - Long-poll for feedback
-- ✅ `POST /api/{key}/prompts` - Queue user feedback
+- ✅ `POST /api/{key}/prompts` - Queue user feedback; rejects ended sessions with `409 SESSION_ENDED`
 - ✅ `POST /api/{key}/end` - End from browser
 - ✅ `POST /api/end` - End from agent
-- ✅ `POST /api/agent-reply` - Agent chat reply
+- ✅ `POST /api/agent-reply` - Agent chat reply (marks delivered user messages `Done`)
+- ✅ `GET /api/{key}/chat` - Unified chat history, presence (`listening`/`working`/`idle`), and 3-stage receipts (`seen_at`, `working_at`, `done_at`)
 - ✅ `POST /api/{key}/layout-warnings` - Queue layout warnings
 - ✅ `GET /session/{key}` - Browser chrome
-- ✅ `GET /artifact/{key}/index.html` - Artifact with SDK injection
+- ✅ `GET /artifact/{key}/index.html` - Artifact with parser-safe SDK injection
 - ✅ `GET /artifact/{key}/assets/*` - Relative assets with path traversal protection
-- ✅ `GET /sse/{key}` - Server-Sent Events for live reload
+- ✅ `GET /sse/{key}` - Server-Sent Events for `event: reload` and `event: state`
+- ✅ **CSRF protection** - Origin/Referer host check middleware on mutating `POST` routes (`/api/*`, `/shutdown`)
 
-### Browser UI (Section 9)
-- ✅ **Side panel + iframe layout**
-- ✅ **Annotate toggle** - Switch between explore/annotate modes
-- ✅ **Element annotation** - Click element, add comment, queue
-- ✅ **Text annotation** - Select artifact text, add comment, queue
-- ✅ **Comment textarea** - General message feedback
-- ✅ **Send / Send & End buttons**
-- ✅ **End Session button**
-- ✅ **Annotation chips** - Show queued feedback
-- ✅ **Modal for element and text annotations**
-- ✅ **Selector generation** - Prefers data-* attributes, falls back to nth-of-type
-- ✅ **Text capture** - Nearby visible text for stale selector recovery
-- ⚠️ **Structured input collection** - Basic `window.interplan.queuePrompt()` API exists
-- ❌ **Native form control tracking** - Auto-queue from inputs/selects (not implemented)
-- ❌ **Mermaid node annotation** - Diagram-aware targeting (not implemented)
-- ❌ **Agent presence indicators** - listening/working/not-listening states (not implemented)
-- ❌ **DOM snapshot** - Currently empty string, not rich snapshot (not implemented)
+### Browser UI & SDK
+- ✅ **Unified Conversation panel + sticky composer** - Live chat synced via SSE `event: state` (with fallback polling)
+- ✅ **Agent Markdown rendering** - Safe HTML-escaped Markdown subset in agent chat bubbles
+- ✅ **Agent presence badge** - Live `Agent listening` / `Agent working` / `No agent listening` indicator
+- ✅ **3-stage delivery receipts** - `Seen` (on poll delivery), `Working` (on artifact file edit), `Done` (on agent reply)
+- ✅ **Collapsible sidebar** - Remembers state in `localStorage` and shows queued count badge when collapsed
+- ✅ **Annotate / Explore toggle** - With `Cmd/Ctrl+I` shortcut from chrome or iframe, plus opt-in `data-interplan-annotate="off"`
+- ✅ **Element, text, and table-cell annotations** - Click elements, select text, or click `<td>`/`<th>` cells (resolving `table_row` and `table_column` headers)
+- ✅ **Queued note editing & draft safety** - Inline Edit (scrolls back to target) and Remove; `sessionStorage` draft persistence across reloads
+- ✅ **Keyboard shortcuts** - `Cmd/Ctrl+I`, `Enter`/`Shift+Enter`, `Cmd/Ctrl+Enter` queue & send, `Escape` guard, `Cmd/Ctrl+click` link following
+- ✅ **Opt-in Revisions legend** - `data-interplan-revisions` popover with swatches and step-through `Reveal` highlighting
+- ✅ **Parser-safe SDK injection** - Stdlib HTML scanner skipping comments, `<script>`, and `<style>` blocks
+- ✅ **Rich DOM snapshot** - Compact visible structure snapshot (capped at 12,000 chars) sent with feedback
+- ✅ **Structured input collection** - `window.interplan.queuePrompt()`, native form control scanning (`input`, `textarea`, `select`, radios, checkboxes), `data-interplan-question` deduplication, and `data-interplan-action` click capture
+- ✅ **Document meta syncing** - `window.interplan.setDocumentMeta({title, icon})` and load-time `<title>`/favicon propagation
+- ✅ **Live reload** - File watching with SSE push and scroll preservation
 
-### Live Reload (Section 4.3)
-- ✅ **File watching** - 500ms polling
-- ✅ **SSE push** - Reload events to browser
-- ✅ **Scroll preservation** - Position saved/restored
-- ✅ **Automatic iframe reload**
-
-### SDK Injection (Section 11)
-- ✅ **Script injection** - `window.interplan` API
-- ✅ **queuePrompt()** - Basic programmatic feedback
-- ⚠️ **iframe sandbox** - Not explicitly set, relies on same-origin
+### Playbooks & Design Guidance
+- ✅ `interplan playbook` (list all 7) and `interplan playbook <id>` (`diagram`, `table`, `comparison`, `plan`, `code`, `input`, `slides`)
+- ✅ `interplan design` with source priority (`user-request`, `project-system`, `interplan-fallback`), fallback styling rules, and opt-in HTML snippets
+- ✅ Strict TOON and `--json` output for all guidance commands
 
 ## ⚠️ Partially Implemented
 
-### Layout Warnings (Section 10)
-- ✅ API endpoint exists (`POST /api/{key}/layout-warnings`)
-- ❌ Browser detection logic (overflow, clipped text, etc.) - Not implemented
-- ❌ Open-time layout gate - Not implemented
-- ❌ Deduplication by warning key - Not implemented
+### Layout Warnings
+- ✅ Ingestion endpoint (`POST /api/{key}/layout-warnings`) and poll delivery
+- ❌ Browser-side layout defect detection (overflow, clipped/overlapping/spilling text)
+- ❌ Open-time layout gate (`--no-gate` / `?gate=false`) and persistent warning banner
 
-### Annotation UI (Section 9.2-9.7)
-- ✅ Basic element clicking + selector generation
-- ✅ Modal for annotation text
-- ⚠️ Selector strategy exists but not fully battle-tested
-- ❌ Mermaid diagram node picking
-- ❌ Keyboard shortcuts (Cmd+I, Enter, Esc) - Partially works, not polished
-- ❌ Agent reply display in side panel chat
-
-### Playbooks & Design Guidance (Section 13)
-- ❌ No playbook commands implemented
-- ❌ No design guidance bundled
-- ❌ No design source priority logic
+### Security Hardening
+- ✅ Path traversal protection on relative assets
+- ✅ Origin/Referer CSRF middleware on mutating `POST` routes
+- ✅ Token-authenticated `/shutdown` endpoint
+- ❌ Explicit CSP headers and `iframe` sandbox attributes
 
 ## ❌ Not Implemented
 
-### Export (Section 14)
-- ❌ Export command
-- ❌ Asset inlining (images, CSS, JS)
-- ❌ CSP preservation
-- ❌ Size caps (10MB per asset, 25MB total)
+### Mermaid Node Annotation
+- ❌ Mermaid SVG node picker producing `tag: "mermaid-node"` with `diagram_id` and `node_id`
 
-### Share (Section 5.1, 15.4)
-- ❌ Share command
-- ❌ Upload to hosting service
-- ❌ Public/password-protected options
+### Export
+- ❌ `interplan export <file> [--out <output>]` with local asset inlining, CSP handling, and size limits
 
-### Agent Hooks (Section 5.1)
-- ❌ `setup hooks` command
-- ❌ Runtime hook installation
+### Share
+- ❌ `interplan share <file>` hosting upload
 
-### Server Management
-- ❌ `stop` command
-- ❌ Background server auto-shutdown after idle timeout
-- ❌ Process ownership checks
-
-### Advanced Browser Features
-- ❌ Mermaid node annotation with diagram ID + node ID
-- ❌ Native form control auto-queuing (inputs, selects, radios, checkboxes)
-- ❌ `data-interplan-action` attribute handling
-- ❌ `data-interplan-question` + `data-interplan-queue-key` deduplication
-- ❌ Rich DOM snapshot generation
-- ❌ Agent presence SSE stream (listening/working/not-listening)
-- ❌ Send button disabling while agent is working
-
-### Layout Warning Detection (Section 10)
-- ❌ Horizontal overflow detection
-- ❌ Element overflow detection
-- ❌ Clipped text detection
-- ❌ Overlapping text detection
-- ❌ Spilling text detection
-- ❌ Open-time layout gate that blocks review if serious defects found
-
-### Security Hardening
-- ⚠️ Path traversal protection exists for assets
-- ❌ CSP headers not explicitly set
-- ❌ iframe sandbox attributes not used
+### Agent Hooks
+- ❌ `interplan setup hooks` runtime hook installer
 
 ## 📊 Implementation Progress Summary
 
-### By Phase (Section 16)
-- **Phase 1 (CLI & Session Store)**: ✅ 100% Complete
-- **Phase 2 (Local Server)**: ✅ 95% Complete (missing auto-shutdown, stop command)
-- **Phase 3 (Browser Chrome)**: ✅ 85% Complete (basic UI works, missing polish)
-- **Phase 4 (SDK Injection)**: ⚠️ 60% Complete (basic injection, missing structured inputs)
-- **Phase 5 (Agent Loop Polish)**: ⚠️ 70% Complete (poll works, missing agent reply display, playbooks)
-- **Phase 6 (Parity Features)**: ⚠️ 30% Complete (live reload done, export/share/hooks missing)
-
-### By Acceptance Criteria (Section 18)
-- ✅ Agent can create HTML, run CLI, get browser URL
-- ✅ User can comment without leaving browser
-- ✅ Agent receives comments as TOON (or JSON with --json)
-- ⚠️ Agent reply appears in browser (API exists, UI display missing)
-- ⚠️ Structured input collection (basic API, native controls missing)
-- ❌ Mermaid node annotations return diagram/node identity
-- ❌ Open-time layout gate catches serious defects
-- ✅ User can finish review, agent detects completion
-- ✅ Plain reopen blocked after user-ended (--reopen flag exists)
-- ✅ Queued feedback never lost during poll interruption
-- ❌ Browser reports serious layout warnings
-- ✅ Source HTML remains portable and unmodified
-- ✅ Runs as single Go binary (embedded assets ready)
-
-### Overall Completion
-- **Core Protocol (Section 21)**: ✅ 100% - Proven end-to-end
-- **MVP Features**: ✅ 85% - Usable for agent workflows
-- **Parity Features**: ⚠️ 40% - Export, share, hooks, layout warnings missing
-- **Polish & Edge Cases**: ⚠️ 60% - Works but needs refinement
-
-## 🎯 What's Missing for Production Use
-
-### High Priority (Blocks real usage)
-1. ❌ Layout warning detection (Section 10)
-2. ❌ Mermaid node annotation (Section 9.6)
-3. ❌ Agent reply display in chat UI
-4. ❌ Rich DOM snapshot generation
-
-### Medium Priority (Quality of life)
-5. ❌ Playbooks command (Section 13)
-6. ❌ Design guidance command
-7. ❌ `stop` command
-8. ❌ Server auto-shutdown after idle
-9. ❌ Structured input from native forms
-
-### Low Priority (Nice to have)
-10. ❌ Export command (Section 14)
-11. ❌ Share command
-12. ❌ Agent hooks setup
-13. ❌ Agent presence indicators (listening/working)
+### By Feature Area
+- **CLI & Session Store**: ✅ 100% Complete
+- **Local Server & Lifecycle**: ✅ 100% Complete (v3 health, `stop`, idle shutdown, multi-session safety, event-driven poll, CSRF)
+- **Browser Chrome & Conversation UX**: ✅ 95% Complete (conversation, receipts, presence, table cells, revisions legend, shortcuts, drafts; missing Mermaid node picker & layout gate)
+- **SDK Injection & Structured Inputs**: ✅ 95% Complete (parser-safe injection, DOM snapshot, native controls, actions, questions, doc meta)
+- **Playbooks & Design Guidance**: ✅ 100% Complete
+- **Layout Warning Detection & Gate**: ⚠️ 20% Complete (server API ready, browser detector pending)
+- **Export / Share / Hooks**: ❌ 0% Complete
 
 ## 🚀 Recommended Next Steps
 
-Based on the spec's build order (Section 22):
-
-1. ✅ ~~Open, server, browser shell, prompt queue, poll, send-and-end~~ - DONE
-2. ✅ ~~TOON output~~ - DONE
-3. ⚠️ **Agent reply display** - API works, needs UI
-4. ❌ **Structured input collection** - Native form controls
-5. ❌ **Mermaid annotation** - Diagram node targeting
-6. ❌ **Layout gate** - Detection + open-time blocking
-7. ❌ **Playbooks/design guidance**
-8. ❌ Export
-9. ❌ Share
-
-The current implementation is **production-ready for basic agent workflows** (open → annotate → poll → apply → repeat). The missing features are polish and advanced capabilities.
+1. ✅ ~~Open, server, browser shell, prompt queue, poll, send-and-end, TOON output~~ - DONE
+2. ✅ ~~Unified conversation panel, Markdown agent replies, presence, 3-stage receipts, `reply` command~~ - DONE
+3. ✅ ~~Rich DOM snapshot, parser-safe SDK injection, structured native inputs, actions, table cells, revisions legend~~ - DONE
+4. ✅ ~~Server lifecycle (`stop`, `server.json`, idle shutdown, multi-session safety, `--takeover`, CSRF)~~ - DONE
+5. ✅ ~~Playbooks and design guidance (`playbook`, `design`)~~ - DONE
+6. ❌ **Mermaid node annotation** - Diagram-aware SVG node targeting
+7. ❌ **Layout warning detection & open-time gate** - Overflow/clipping checks + gate overlay
+8. ❌ **Export** - Standalone HTML asset inlining
+9. ❌ **Share & agent hooks**
