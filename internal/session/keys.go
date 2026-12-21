@@ -3,7 +3,10 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 func CanonicalPath(path string) (string, error) {
@@ -28,22 +31,12 @@ func URLFor(key string, port int) string {
 }
 
 func URLForHost(key, host string, port int) string {
+	host = strings.TrimSpace(host)
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	return "http://" + host + ":" + itoa(port) + "/session/" + key
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
 	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/session/" + key
 }

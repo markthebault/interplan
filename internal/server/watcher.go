@@ -46,12 +46,15 @@ func (w *FileWatcher) Track(path string) {
 	if path == "" {
 		return
 	}
+	info, statErr := os.Stat(path)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.tracked[path] = true
 	if _, exists := w.stats[path]; !exists {
-		if info, err := os.Stat(path); err == nil {
+		if statErr == nil {
 			w.stats[path] = fileStat{modTime: info.ModTime(), size: info.Size()}
+		} else {
+			w.stats[path] = fileStat{}
 		}
 	}
 }
@@ -69,13 +72,15 @@ func (w *FileWatcher) Untrack(path string) {
 }
 
 func (w *FileWatcher) Watch(path string) <-chan struct{} {
+	info, statErr := os.Stat(path)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	// Initialize file stat if not tracking yet
 	if _, exists := w.stats[path]; !exists {
-		if info, err := os.Stat(path); err == nil {
+		if statErr == nil {
 			w.stats[path] = fileStat{modTime: info.ModTime(), size: info.Size()}
+		} else {
+			w.stats[path] = fileStat{}
 		}
 	}
 
@@ -128,53 +133,75 @@ func (w *FileWatcher) watchLoop() {
 }
 
 func (w *FileWatcher) checkFiles() {
-	var changed []string
-	var onChange func(string)
+	type snapshotEntry struct {
+		path string
+		prev fileStat
+	}
 
-	w.mu.Lock()
-	onChange = w.onChange
+	w.mu.RLock()
+	onChange := w.onChange
+	snapshot := make([]snapshotEntry, 0, len(w.stats))
 	for path, prev := range w.stats {
-		info, err := os.Stat(path)
+		snapshot = append(snapshot, snapshotEntry{path: path, prev: prev})
+	}
+	w.mu.RUnlock()
+
+	if len(snapshot) == 0 {
+		return
+	}
+
+	type changedEntry struct {
+		path string
+		next fileStat
+	}
+	var changed []changedEntry
+	for _, entry := range snapshot {
+		info, err := os.Stat(entry.path)
 		if err != nil {
 			if w.debugMode {
-				log.Printf("[watcher] stat error for %s: %v", path, err)
+				log.Printf("[watcher] stat error for %s: %v", entry.path, err)
 			}
 			continue
 		}
-
 		currentMod := info.ModTime()
 		currentSize := info.Size()
-		if currentMod.After(prev.modTime) || currentSize != prev.size {
-			w.stats[path] = fileStat{modTime: currentMod, size: currentSize}
-			changed = append(changed, path)
+		if !currentMod.Equal(entry.prev.modTime) || currentSize != entry.prev.size {
+			changed = append(changed, changedEntry{
+				path: entry.path,
+				next: fileStat{modTime: currentMod, size: currentSize},
+			})
 			if w.debugMode {
-				log.Printf("[watcher] detected change in %s", filepath.Base(path))
+				log.Printf("[watcher] detected change in %s", filepath.Base(entry.path))
 			}
 		}
 	}
-	w.mu.Unlock()
 
 	if len(changed) == 0 {
 		return
 	}
 
-	if onChange != nil {
-		for _, path := range changed {
-			onChange(path)
+	var activeChanged []string
+	w.mu.Lock()
+	for _, item := range changed {
+		if _, exists := w.stats[item.path]; !exists {
+			continue
 		}
-	}
-
-	w.mu.RLock()
-	for _, path := range changed {
-		for _, ch := range w.watchers[path] {
+		w.stats[item.path] = item.next
+		activeChanged = append(activeChanged, item.path)
+		for _, ch := range w.watchers[item.path] {
 			select {
 			case ch <- struct{}{}:
 			default:
-				// Channel already has pending notification
 			}
 		}
 	}
-	w.mu.RUnlock()
+	w.mu.Unlock()
+
+	if onChange != nil {
+		for _, path := range activeChanged {
+			go onChange(path)
+		}
+	}
 }
 
 func (w *FileWatcher) Stop() {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/markthebault/interplan/internal/platform"
 	"github.com/markthebault/interplan/internal/protocol"
 	"github.com/markthebault/interplan/internal/session"
 )
@@ -58,27 +59,58 @@ func validServerToken(expected, actual string) bool {
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1
 }
 
-func serverMetadataPath(store *session.Store) string {
+func serverMetadataPath(store *session.Store, port int) string {
 	if store == nil || store.Path() == "" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(store.Path()), "server.json")
+	return platform.ServerMetaPath(store.Path(), port)
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func writeServerMetadata(path string, meta protocol.ServerMetadata) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicWriteFile(path, data, 0o600)
 }
 
 func removeServerMetadata(path, token string) {
@@ -162,8 +194,11 @@ func isServerIdle(now time.Time, timeout time.Duration, startedAt time.Time, sto
 	return true
 }
 
-func maybeShutdown(store *session.Store, shutdown func()) {
+func maybeShutdown(store *session.Store, hub *sessionHub, shutdown func()) {
 	if shutdown == nil {
+		return
+	}
+	if hub != nil && hub.activePollCount() > 0 {
 		return
 	}
 	if store == nil {
@@ -171,7 +206,12 @@ func maybeShutdown(store *session.Store, shutdown func()) {
 		return
 	}
 	hasOpen, err := store.HasOpenSessions()
-	if err == nil && !hasOpen {
-		shutdown()
+	if err != nil || hasOpen {
+		return
 	}
+	hasPending, err := store.HasPendingPrompts()
+	if err != nil || hasPending {
+		return
+	}
+	shutdown()
 }
