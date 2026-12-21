@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/markthebault/interplan/internal/platform"
 	"github.com/markthebault/interplan/internal/protocol"
+	"github.com/markthebault/interplan/internal/session"
 	toon "github.com/toon-format/toon-go"
 )
 
@@ -71,6 +73,123 @@ func TestNormalizeBareHTMPath(t *testing.T) {
 	}
 	if cmd.Name != "open" || cmd.File != "/tmp/doc.htm" {
 		t.Fatalf("Command = %+v", cmd)
+	}
+}
+
+func TestNormalizeSymmetricFlagPlacement(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want func(Command) bool
+	}{
+		{
+			name: "reopen before bare html",
+			args: []string{"--reopen", "/tmp/doc.html"},
+			want: func(c Command) bool { return c.Name == "open" && c.Reopen && c.File == "/tmp/doc.html" },
+		},
+		{
+			name: "reopen after open",
+			args: []string{"open", "--reopen", "/tmp/doc.html"},
+			want: func(c Command) bool { return c.Name == "open" && c.Reopen && c.File == "/tmp/doc.html" },
+		},
+		{
+			name: "flags after bare html",
+			args: []string{"/tmp/doc.html", "--reopen", "--no-open", "--json", "--expose-external", "--port", "42001"},
+			want: func(c Command) bool {
+				return c.Name == "open" && c.File == "/tmp/doc.html" && c.Reopen && c.NoOpen && c.JSON && c.Expose && c.Port == 42001 && c.PortSet
+			},
+		},
+		{
+			name: "takeover before poll subcommand",
+			args: []string{"--takeover", "--json", "poll", "/tmp/doc.html"},
+			want: func(c Command) bool { return c.Name == "poll" && c.Takeover && c.JSON && c.File == "/tmp/doc.html" },
+		},
+		{
+			name: "equals syntax flags",
+			args: []string{"--port=42002", "--reopen=true", "--no-open=true", "/tmp/doc.html"},
+			want: func(c Command) bool {
+				return c.Name == "open" && c.Port == 42002 && c.PortSet && c.Reopen && c.NoOpen && c.File == "/tmp/doc.html"
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, err := Normalize(tc.args)
+			if err != nil {
+				t.Fatalf("Normalize(%v): %v", tc.args, err)
+			}
+			if !tc.want(cmd) {
+				t.Fatalf("Normalize(%v) = %+v", tc.args, cmd)
+			}
+		})
+	}
+}
+
+func TestNormalizeDoubleDashHandling(t *testing.T) {
+	// -- as the value of --agent-reply must NOT terminate flag parsing.
+	cmd, err := Normalize([]string{"poll", "--agent-reply", "--", "/tmp/doc.html", "--json", "--takeover"})
+	if err != nil {
+		t.Fatalf("Normalize(--agent-reply --): %v", err)
+	}
+	if cmd.Name != "poll" || cmd.AgentReply != "--" || !cmd.AgentReplySet || cmd.File != "/tmp/doc.html" || !cmd.JSON || !cmd.Takeover {
+		t.Fatalf("Command = %+v", cmd)
+	}
+
+	// Real -- terminator lets dash-prefixed filenames pass as positional args.
+	cmd, err = Normalize([]string{"open", "--", "-weird.html"})
+	if err != nil {
+		t.Fatalf("Normalize(open -- -weird.html): %v", err)
+	}
+	if cmd.Name != "open" || cmd.File != "-weird.html" {
+		t.Fatalf("Command = %+v", cmd)
+	}
+
+	// Flags after real -- terminator become positional arguments and trigger extra-arg rejection.
+	if _, err := Normalize([]string{"open", "--", "/tmp/doc.html", "--json"}); err == nil {
+		t.Fatal("expected extra positional argument error for flag after --")
+	}
+}
+
+func TestNormalizePortTimeoutAndExtraPositionalValidation(t *testing.T) {
+	// Valid boundary ports and zero timeout.
+	for _, port := range []string{"1", "65535"} {
+		cmd, err := Normalize([]string{"list", "--port", port})
+		if err != nil {
+			t.Fatalf("Normalize(--port %s): %v", port, err)
+		}
+		if strconv.Itoa(cmd.Port) != port || !cmd.PortSet {
+			t.Fatalf("Command = %+v", cmd)
+		}
+	}
+	if cmd, err := Normalize([]string{"poll", "/tmp/doc.html", "--timeout-ms", "0"}); err != nil || cmd.Timeout != 0 {
+		t.Fatalf("Normalize(--timeout-ms 0) = %+v, %v", cmd, err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"port zero", []string{"open", "--port", "0", "/tmp/doc.html"}, "between 1 and 65535"},
+		{"port negative", []string{"open", "--port", "-5", "/tmp/doc.html"}, "between 1 and 65535"},
+		{"port above 65535", []string{"open", "--port", "65536", "/tmp/doc.html"}, "between 1 and 65535"},
+		{"port non-int", []string{"--port=abc", "list"}, "between 1 and 65535"},
+		{"negative timeout-ms", []string{"poll", "/tmp/doc.html", "--timeout-ms", "-1"}, "must not be negative"},
+		{"negative timeout-ms equals", []string{"poll", "/tmp/doc.html", "--timeout-ms=-50"}, "must not be negative"},
+		{"extra positional for open", []string{"open", "/tmp/a.html", "/tmp/b.html"}, "unexpected extra argument"},
+		{"extra positional for list", []string{"list", "extra"}, "unexpected argument"},
+		{"extra positional for stop", []string{"stop", "extra"}, "unexpected argument"},
+		{"extra positional for design", []string{"design", "extra"}, "unexpected argument"},
+		{"extra positional for server", []string{"server", "extra"}, "unexpected argument"},
+		{"extra positional for playbook", []string{"playbook", "diagram", "extra"}, "unexpected extra argument"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Normalize(tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Normalize(%v) err = %v, want substring %q", tc.args, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -235,6 +354,7 @@ func TestWriteHelpIncludesNewCommandsAndFlags(t *testing.T) {
 	}
 	help := buf.String()
 	for _, want := range []string{
+		"interplan list",
 		"interplan reply <file.html>",
 		"interplan stop",
 		"interplan playbook [id]",
@@ -244,6 +364,7 @@ func TestWriteHelpIncludesNewCommandsAndFlags(t *testing.T) {
 		"--takeover",
 		"--agent-reply <message>",
 		"--agent-reply-file <path>",
+		strconv.Itoa(protocol.DefaultPort),
 	} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("help output missing %q:\n%s", want, help)
@@ -258,7 +379,7 @@ func TestClientHealthV2AndV3(t *testing.T) {
 		want bool
 	}{
 		{"v2 accepted", protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 2}, true},
-		{"v3 accepted", protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 3, PID: 123, Port: 37917}, true},
+		{"v3 accepted", protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 3, PID: 123, Port: protocol.DefaultPort}, true},
 		{"v1 rejected", protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 1}, false},
 		{"wrong name rejected", protocol.HealthResponse{OK: true, Name: "other", ProtocolVersion: 3}, false},
 		{"not ok rejected", protocol.HealthResponse{OK: false, Name: "interplan", ProtocolVersion: 3}, false},
@@ -279,6 +400,66 @@ func TestClientHealthV2AndV3(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClientIPv6JoinHostPort(t *testing.T) {
+	c := newAPIClientForHost("::1", 37917)
+	if c.base != "http://[::1]:37917" {
+		t.Fatalf("base = %q, want %q", c.base, "http://[::1]:37917")
+	}
+}
+
+func TestClientEmpty2xxBodyAndPlainTextErrors(t *testing.T) {
+	t.Run("empty 200 body errors when out != nil", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer ts.Close()
+		client := apiClient{base: ts.URL, http: ts.Client()}
+		if _, _, err := client.open("/tmp/doc.html", false, ""); err == nil || !strings.Contains(err.Error(), "empty response body from server") {
+			t.Fatalf("open(empty 200) err = %v, want 'empty response body from server'", err)
+		}
+		// Empty 200 when out == nil (agentReply) remains valid.
+		if err := client.agentReply("/tmp/doc.html", "hi"); err != nil {
+			t.Fatalf("agentReply(empty 200) unexpected err: %v", err)
+		}
+	})
+
+	t.Run("plain-text server error propagated", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "file must exist on disk", http.StatusBadRequest)
+		}))
+		defer ts.Close()
+		client := apiClient{base: ts.URL, http: ts.Client()}
+		_, _, err := client.open("/tmp/missing.html", false, "")
+		if err == nil || !strings.Contains(err.Error(), "file must exist on disk") {
+			t.Fatalf("open(plain-text 400) err = %v, want 'file must exist on disk'", err)
+		}
+	})
+}
+
+func TestClientConcurrentPollNoTimeoutRace(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.PollResponse{
+			Session: protocol.PollSessionInfo{File: "/tmp/doc.html", Status: "waiting"},
+		})
+	}))
+	defer ts.Close()
+
+	client := apiClient{base: ts.URL, http: ts.Client()}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		timeout := time.Duration(i*50) * time.Millisecond
+		go func(d time.Duration) {
+			defer wg.Done()
+			if _, err := client.poll("/tmp/doc.html", d, false); err != nil {
+				t.Errorf("poll(%v): %v", d, err)
+			}
+		}(timeout)
+	}
+	wg.Wait()
 }
 
 func TestClientPollTakeoverAndErrorResponses(t *testing.T) {
@@ -331,6 +512,278 @@ func TestClientPollTakeoverAndErrorResponses(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), tc.code) || !strings.Contains(err.Error(), tc.wantSub) {
 			t.Fatalf("err = %q, want code %q and %q", err.Error(), tc.code, tc.wantSub)
+		}
+	}
+}
+
+func TestCLISendsAuthTokenOnAllControlRoutes(t *testing.T) {
+	stateRoot := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	t.Setenv("HOME", stateRoot)
+	t.Setenv("LocalAppData", stateRoot)
+
+	htmlPath := filepath.Join(t.TempDir(), "plan.html")
+	if err := os.WriteFile(htmlPath, []byte("<!doctype html><html><body>hi</body></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const wantToken = "per-port-control-token-abc"
+	var mu sync.Mutex
+	seenTokens := map[string]string{}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/health" {
+			_ = json.NewEncoder(w).Encode(protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 3})
+			return
+		}
+		gotTok := r.Header.Get("X-Interplan-Token")
+		mu.Lock()
+		seenTokens[r.Method+" "+r.URL.Path] = gotTok
+		mu.Unlock()
+		if gotTok != wantToken {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(protocol.ErrorResponse{
+				Error:   "forbidden",
+				Code:    "INVALID_TOKEN",
+				Message: "missing or invalid token",
+			})
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/sessions":
+			_ = json.NewEncoder(w).Encode(protocol.SessionListResponse{
+				Sessions: []protocol.SessionInfo{{File: htmlPath, Status: "open"}},
+				NextStep: "ok",
+			})
+		case "POST /api/sessions":
+			_ = json.NewEncoder(w).Encode(protocol.SessionResponse{
+				Session:  protocol.SessionInfo{File: htmlPath, URL: "http://127.0.0.1:" + strconv.Itoa(serverPort(t, r.Host)) + "/session/abc", Status: "open"},
+				NextStep: "ok",
+			})
+		case "GET /api/poll":
+			_ = json.NewEncoder(w).Encode(protocol.PollResponse{
+				Session: protocol.PollSessionInfo{File: htmlPath, Status: "waiting"},
+			})
+		case "POST /api/agent-reply":
+			w.WriteHeader(http.StatusOK)
+		case "POST /api/end":
+			_ = json.NewEncoder(w).Encode(protocol.SessionResponse{
+				Session: protocol.SessionInfo{File: htmlPath, Status: "ended"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	port := serverPort(t, ts.URL)
+
+	stateFile, err := platform.StateFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	metaPath := platform.ServerMetaPath(stateFile, port)
+	metaBytes, _ := json.Marshal(protocol.ServerMetadata{PID: os.Getpid(), Port: port, Token: wantToken})
+	if err := os.WriteFile(metaPath, metaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	portArg := strconv.Itoa(port)
+	if err := runWithInput([]string{"open", "--port", portArg, "--no-open", "--json", htmlPath}, nil, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("open with token: %v", err)
+	}
+	if err := runWithInput([]string{"poll", "--port", portArg, "--json", "--timeout-ms", "50", htmlPath}, nil, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("poll with token: %v", err)
+	}
+	if err := runWithInput([]string{"reply", "--port", portArg, "--json", htmlPath, "--agent-reply", "hello"}, nil, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("reply with token: %v", err)
+	}
+	if err := runWithInput([]string{"end", "--port", portArg, "--json", htmlPath}, nil, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("end with token: %v", err)
+	}
+	var listOut bytes.Buffer
+	if err := runWithInput([]string{"list", "--port", portArg, "--json"}, nil, &listOut, &bytes.Buffer{}); err != nil {
+		t.Fatalf("list with token: %v", err)
+	}
+	var listResp protocol.SessionListResponse
+	if err := json.Unmarshal(listOut.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list JSON: %v", err)
+	}
+	if len(listResp.Sessions) != 1 || listResp.Sessions[0].File != htmlPath {
+		t.Fatalf("unexpected list response: %+v", listResp)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, route := range []string{
+		"POST /api/sessions",
+		"GET /api/poll",
+		"POST /api/agent-reply",
+		"POST /api/end",
+		"GET /api/sessions",
+	} {
+		if seenTokens[route] != wantToken {
+			t.Fatalf("route %s got token %q, want %q", route, seenTokens[route], wantToken)
+		}
+	}
+
+	// Verify loadServerToken refuses to leak token to a different port.
+	if leaked := loadServerToken(port + 1); leaked != "" {
+		t.Fatalf("loadServerToken(%d) = %q, want empty (must not leak token from port %d)", port+1, leaked, port)
+	}
+
+	// Verify backward-compatible fallback to server.json ONLY when meta.Port matches target port.
+	legacyPort := port + 2
+	legacyPath := filepath.Join(filepath.Dir(stateFile), "server.json")
+	legacyBytes, _ := json.Marshal(protocol.ServerMetadata{PID: os.Getpid(), Port: legacyPort, Token: "legacy-token-xyz"})
+	if err := os.WriteFile(legacyPath, legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadServerToken(legacyPort); got != "legacy-token-xyz" {
+		t.Fatalf("loadServerToken(legacyPort=%d) = %q, want %q", legacyPort, got, "legacy-token-xyz")
+	}
+	if got := loadServerToken(legacyPort + 1); got != "" {
+		t.Fatalf("loadServerToken(mismatch=%d) = %q, want empty", legacyPort+1, got)
+	}
+}
+
+func TestRunOpenRefusesUnexpectedSessionURL(t *testing.T) {
+	t.Setenv("INTERPLAN_NO_OPEN", "")
+	htmlPath := filepath.Join(t.TempDir(), "doc.html")
+	if err := os.WriteFile(htmlPath, []byte("<html></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_ = json.NewEncoder(w).Encode(protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 3})
+		case "/api/sessions":
+			_ = json.NewEncoder(w).Encode(protocol.SessionResponse{
+				Session: protocol.SessionInfo{File: htmlPath, URL: "javascript:alert(1)", Status: "open"},
+			})
+		}
+	}))
+	defer ts.Close()
+
+	var stdout, stderr bytes.Buffer
+	err := runWithInput([]string{"open", "--port", strconv.Itoa(serverPort(t, ts.URL)), "--json", htmlPath}, nil, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runOpen: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "refusing to open unexpected session URL") {
+		t.Fatalf("expected refusal warning on stderr, got: %q", stderr.String())
+	}
+}
+
+func TestRunListFallsBackToStoreWhenServerUnreachable(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "state.json")
+	store := session.NewStore(storePath)
+	htmlPath := filepath.Join(t.TempDir(), "offline.html")
+	if err := os.WriteFile(htmlPath, []byte("<html></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Open(htmlPath, "http://127.0.0.1:37917/session/abc", false); err != nil {
+		t.Fatal(err)
+	}
+
+	closedPort := unusedLoopbackPort(t)
+	var out bytes.Buffer
+	if err := runList(&out, Command{Name: "list", Port: closedPort, JSON: true}, store); err != nil {
+		t.Fatalf("runList fallback: %v", err)
+	}
+	var resp protocol.SessionListResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(resp.Sessions) != 1 || resp.Sessions[0].File != htmlPath {
+		t.Fatalf("unexpected fallback list: %+v", resp)
+	}
+}
+
+func TestValidateSessionURL(t *testing.T) {
+	if err := validateSessionURL("http://127.0.0.1:37917/session/abc?t=xyz", "127.0.0.1", 37917); err != nil {
+		t.Fatalf("valid local session URL rejected: %v", err)
+	}
+	if err := validateSessionURL("http://100.117.73.4:41234/session/abc?t=xyz", "100.117.73.4", 41234); err != nil {
+		t.Fatalf("valid external session URL rejected: %v", err)
+	}
+
+	bad := []string{
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"http://evil.example:37917/session/abc",
+		"http://127.0.0.1:9999/session/abc",
+		"http://127.0.0.1:37917/other/abc",
+		"http://127.0.0.1:37917/session/",
+	}
+	for _, raw := range bad {
+		if err := validateSessionURL(raw, "127.0.0.1", 37917); err == nil {
+			t.Fatalf("validateSessionURL(%q) = nil, want error", raw)
+		}
+	}
+}
+
+func TestEnsureServerPortConflictFailsImmediately(t *testing.T) {
+	t.Run("non-interplan HTTP server", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "other service", http.StatusNotFound)
+		}))
+		defer ts.Close()
+		port := serverPort(t, ts.URL)
+
+		start := time.Now()
+		err := ensureServer(Command{Port: port})
+		elapsed := time.Since(start)
+		if err == nil || !strings.Contains(err.Error(), "already in use") {
+			t.Fatalf("ensureServer(non-interplan HTTP) err = %v, want port conflict", err)
+		}
+		if elapsed >= 2*time.Second {
+			t.Fatalf("ensureServer took %v, expected immediate failure", elapsed)
+		}
+	})
+
+	t.Run("non-HTTP raw TCP listener", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+		port := ln.Addr().(*net.TCPAddr).Port
+
+		start := time.Now()
+		err = ensureServer(Command{Port: port})
+		elapsed := time.Since(start)
+		if err == nil || !strings.Contains(err.Error(), "already in use") {
+			t.Fatalf("ensureServer(raw TCP) err = %v, want port conflict", err)
+		}
+		if elapsed >= 2*time.Second {
+			t.Fatalf("ensureServer took %v, expected immediate failure", elapsed)
+		}
+	})
+}
+
+func TestIsContainerInterface(t *testing.T) {
+	for _, name := range []string{"docker0", "docker_gwbridge", "br-1234abcd", "veth9a8b7c", "cni0"} {
+		if !isContainerInterface(name) {
+			t.Fatalf("expected %q to be treated as container interface", name)
+		}
+	}
+	for _, name := range []string{"eth0", "en0", "wlan0", "tailscale0", "wg0"} {
+		if isContainerInterface(name) {
+			t.Fatalf("expected %q NOT to be treated as container interface", name)
 		}
 	}
 }
@@ -525,7 +978,7 @@ func TestRunStopNotRunningMissingAndUnreachable(t *testing.T) {
 		t.Fatalf("unexpected StopResponse: %+v", resp)
 	}
 
-	// Unreachable port in server.json -> not-running
+	// Unreachable port in server.json -> not-running AND stale metadata file cleaned up.
 	closedPort := unusedLoopbackPort(t)
 	metaBytes, _ := json.Marshal(protocol.ServerMetadata{PID: 99999, Port: closedPort, Token: "tok"})
 	if err := os.WriteFile(missingPath, metaBytes, 0o600); err != nil {
@@ -541,6 +994,9 @@ func TestRunStopNotRunningMissingAndUnreachable(t *testing.T) {
 	}
 	if resp.Server.Status != "not-running" {
 		t.Fatalf("status = %q, want not-running", resp.Server.Status)
+	}
+	if _, err := os.Stat(missingPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale metadata file %s to be removed, stat err = %v", missingPath, err)
 	}
 }
 
@@ -646,7 +1102,7 @@ func TestRunStopStopsServerAndRemovesMetadata(t *testing.T) {
 	}
 }
 
-func TestRunStopRejectsNonInterplanAndBadTokenAndPreservesOtherPortMeta(t *testing.T) {
+func TestRunStopRejectsNonInterplanBadTokenAndRefusesTokenLeakAcrossPorts(t *testing.T) {
 	// 1. Non-interplan server on port -> error, no /shutdown call
 	shutdownCalled := false
 	nonInterplan := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -695,31 +1151,39 @@ func TestRunStopRejectsNonInterplanAndBadTokenAndPreservesOtherPortMeta(t *testi
 		t.Fatalf("expected server.json to remain on failed shutdown: %v", err)
 	}
 
-	// 3. Explicit --port different from meta.Port does not remove server.json
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	overridePort := ln.Addr().(*net.TCPAddr).Port
-	var srv *http.Server
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 3})
-	})
-	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		go func() { _ = srv.Shutdown(context.Background()) }()
-	})
-	srv = &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
+	// 3. Explicit --port different from meta.Port MUST refuse to leak meta.Token and preserve server.json.
+	var mu sync.Mutex
+	leakedShutdown := false
+	leakedToken := ""
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_ = json.NewEncoder(w).Encode(protocol.HealthResponse{OK: true, Name: "interplan", ProtocolVersion: 3})
+		case "/shutdown":
+			mu.Lock()
+			leakedShutdown = true
+			leakedToken = r.Header.Get("X-Interplan-Token")
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer otherSrv.Close()
+	overridePort := serverPort(t, otherSrv.URL)
 
-	metaBytes, _ = json.Marshal(protocol.ServerMetadata{Port: overridePort + 1, Token: "tok"})
+	metaBytes, _ = json.Marshal(protocol.ServerMetadata{Port: overridePort + 1, Token: "secret-from-other-port"})
 	if err := os.WriteFile(metaPath, metaBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runStopWithMetaPath(&bytes.Buffer{}, Command{Name: "stop", Port: overridePort, PortSet: true}, metaPath, 3*time.Second); err != nil {
-		t.Fatalf("runStopWithMetaPath(explicit port): %v", err)
+	err = runStopWithMetaPath(&bytes.Buffer{}, Command{Name: "stop", Port: overridePort, PortSet: true}, metaPath, 3*time.Second)
+	if err == nil {
+		t.Fatal("expected error when --port does not match metadata port and has no per-port metadata file")
+	}
+	mu.Lock()
+	didLeak := leakedShutdown
+	tok := leakedToken
+	mu.Unlock()
+	if didLeak || tok != "" {
+		t.Fatalf("M1 token leak! /shutdown was called=%v with token=%q on port %d", didLeak, tok, overridePort)
 	}
 	if _, err := os.Stat(metaPath); err != nil {
 		t.Fatalf("expected server.json for different port to remain: %v", err)
@@ -728,6 +1192,9 @@ func TestRunStopRejectsNonInterplanAndBadTokenAndPreservesOtherPortMeta(t *testi
 
 func serverPort(t *testing.T, rawURL string) int {
 	t.Helper()
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "http://" + rawURL
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		t.Fatal(err)
