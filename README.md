@@ -2,7 +2,7 @@
 
 Interplan is a local browser review loop for coding agents.
 
-It lets an agent create an HTML artifact, open it in your browser, collect your visual annotations and comments, then return that feedback to the agent through a structured CLI protocol.
+It lets an agent create an HTML artifact, open it in your browser, collect your visual annotations and comments, reply in a live Conversation panel, and iterate through a structured CLI protocol.
 
 Use it for things that are easier to review visually than in chat:
 
@@ -53,7 +53,7 @@ You can also ask naturally if your agent auto-loads skills:
 Use Interplan to create a browser-reviewable architecture plan at /tmp/architecture.html
 ```
 
-The agent should open the artifact, immediately run `interplan poll`, apply browser feedback, and continue until you end the session.
+The agent can pull built-in guidance with `interplan design` and `interplan playbook <id>`, open the artifact, immediately run `interplan poll`, apply browser feedback, reply via `interplan reply` or `--agent-reply`, and continue until you end the session.
 
 ## Install Details
 
@@ -69,28 +69,28 @@ Coding agents need the Interplan skill so they know when to create browser-revie
 
 ## How it works
 
-1. The agent writes a standalone HTML file.
-2. The agent runs:
+1. The agent checks design guidance (`interplan design`) and an optional artifact playbook (`interplan playbook plan`).
+2. The agent writes a standalone HTML file.
+3. The agent runs:
 
    ```sh
    interplan /absolute/path/to/artifact.html
    ```
 
-3. Interplan starts a local server and opens a browser review page.
-4. You review the artifact in the browser.
-5. You click elements, add comments, or send general feedback.
+4. Interplan starts a local server and opens a browser review page.
+5. You review the artifact in the browser—clicking elements, highlighting text, filling forms, or typing general feedback.
 6. The agent immediately waits for feedback with:
 
    ```sh
    interplan poll /absolute/path/to/artifact.html
    ```
 
-7. Poll returns structured feedback as TOON by default, or JSON with `--json`.
-8. The agent edits the artifact or project files.
-9. The browser reloads automatically when the HTML file changes.
+7. Poll returns structured feedback as TOON by default, or JSON with `--json`, and updates the browser receipt to **Seen**.
+8. The agent edits the artifact or project files; the browser reloads automatically and updates the receipt to **Working**.
+9. The agent sends a status reply (`interplan reply` or `interplan poll --agent-reply` / `--agent-reply-file`), rendering Markdown in the Conversation panel and marking messages **Done**.
 10. The loop continues until you click **Send & End** or end the session.
 
-The key behavior is that the agent does not ask you to “let me know when done”. It opens the session, starts polling, and waits silently until browser feedback arrives.
+The key behavior is that the agent does not ask you to "let me know when done". It opens the session, starts polling, and waits silently until browser feedback arrives.
 
 ## Basic usage
 
@@ -109,7 +109,15 @@ cat > /tmp/plan.html <<'HTML'
 HTML
 ```
 
-Open it for review:
+Inspect design guidance or playbooks:
+
+```sh
+interplan design
+interplan playbook
+interplan playbook plan
+```
+
+Open an artifact for review:
 
 ```sh
 interplan /tmp/plan.html
@@ -121,16 +129,34 @@ Wait for feedback:
 interplan poll /tmp/plan.html
 ```
 
+Send a standalone reply (inline or multi-line Markdown from stdin/file):
+
+```sh
+interplan reply /tmp/plan.html --agent-reply "Updated the timeline section."
+interplan reply /tmp/plan.html --agent-reply-file - <<'MD'
+Updated the rollout plan:
+- Added phase 2 rollback steps
+- Highlighted changes in the Revisions legend
+MD
+```
+
 Use JSON output if needed:
 
 ```sh
 interplan poll /tmp/plan.html --json
 ```
 
-End a session from the CLI:
+Take over an existing poll listener if another caller is still attached:
+
+```sh
+interplan poll /tmp/plan.html --takeover
+```
+
+End a session from the CLI or stop the background server:
 
 ```sh
 interplan end /tmp/plan.html
+interplan stop
 ```
 
 Check the installed binary version:
@@ -146,9 +172,14 @@ interplan                         # list sessions
 interplan <file.html>             # open or resume a browser review session
 interplan open <file.html>        # same as above
 interplan poll <file.html>        # wait for browser feedback
+interplan reply <file.html>       # send an agent reply to the browser chat
 interplan end <file.html>         # end a session from the agent side
 interplan server                  # run the local server in the foreground
+interplan stop                    # stop the running local server
+interplan playbook [id]           # list playbooks or print guidance for a playbook
+interplan design                  # print design priority, fallback rules, and snippets
 interplan --version               # print the binary version
+interplan help                    # show usage help
 ```
 
 Useful flags:
@@ -158,55 +189,67 @@ Useful flags:
 --no-open                         # do not open the browser automatically
 --expose-external                 # bind to 0.0.0.0 and return a LAN URL
 --reopen                          # reopen a user-ended session
+--port <port>                     # local server port (default 37917)
 --timeout-ms 30000                # bound a poll wait
---agent-reply "Updated."          # send an agent status message before polling
+--takeover                        # replace an existing active poll listener
+--agent-reply "Updated."          # send an agent reply (with reply or before poll)
+--agent-reply-file <path|->       # read an agent reply from a file or stdin (-)
 --version                         # print the binary version
 ```
 
 ## What the browser provides
 
-The browser review UI currently supports:
+The browser review UI supports:
 
-- local iframe preview of the artifact
-- element annotation by clicking the page
-- general comments
-- Send and Send & End actions
-- local state-backed feedback delivery
-- automatic live reload when the artifact file changes
-- scroll preservation across reloads
+- local iframe preview of the artifact with collapsible sidebar
+- unified Conversation panel with live presence badge (`Agent listening`, `Agent working`, `No agent listening`), Markdown agent replies, and 3-stage delivery receipts (**Seen**, **Working**, **Done**)
+- element, selected-text, and table-cell (row + column header) annotations
+- image attachments in both the annotation modal and composer (paste screenshots, drag-and-drop, or file picker; stored locally and returned as file paths in `interplan poll`)
+- queued note cards with inline **Edit** (scrolling back to the target) and **Remove**, plus session-scoped draft persistence across reloads
+- structured input collection from native form controls, `data-interplan-question`, and `data-interplan-action`
+- opt-in **Revisions** legend popover (`data-interplan-revisions` + `data-interplan-revision`) with step-through **Reveal** highlighting
+- keyboard shortcuts:
+  - `Cmd/Ctrl+I` to toggle Annotate/Explore mode (works from chrome or inside the iframe)
+  - `Enter` to send/queue, `Shift+Enter` for a newline, `Cmd/Ctrl+Enter` to queue and immediately send from the annotation modal, `Escape` to close when empty
+  - `Cmd+click` (macOS) / `Ctrl+click` (Linux/Windows) to follow links while in Annotate mode
+- automatic live reload via SSE when the artifact file changes, preserving scroll position
+- local security: Origin/Referer CSRF protection on mutating routes and token-authenticated `/shutdown`
 
 The source HTML file remains portable. Interplan injects review behavior only when serving the artifact through the local review server.
 
-## Local state
+## Local state & server lifecycle
 
-Interplan stores session state locally.
+Interplan stores session state and running server metadata (`server.json`) locally.
 
 macOS:
 
 ```text
 ~/Library/Application Support/interplan/state.json
+~/Library/Application Support/interplan/server.json
 ```
 
 Linux:
 
 ```text
 ${XDG_STATE_HOME:-~/.local/state}/interplan/state.json
+${XDG_STATE_HOME:-~/.local/state}/interplan/server.json
 ```
 
 Windows:
 
 ```text
 %LocalAppData%\interplan\state.json
+%LocalAppData%\interplan\server.json
 ```
 
-Feedback is queued in local state until `interplan poll` delivers it to the agent.
+Feedback is queued in local state until `interplan poll` delivers it to the agent. The background server automatically shuts down after 30 minutes of idle time (configurable via `INTERPLAN_IDLE_TIMEOUT`, or `0`/`off` to disable) and can be stopped anytime with `interplan stop`.
 
 ## Development
 
 Run tests:
 
 ```sh
-go test ./...
+go test -race ./...
 ```
 
 Build locally:

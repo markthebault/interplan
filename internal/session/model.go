@@ -26,9 +26,18 @@ type Session struct {
 }
 
 type ChatMessage struct {
-	Role    string    `json:"role"`
-	Message string    `json:"message"`
-	At      time.Time `json:"at"`
+	ID          string                `json:"id,omitempty"`
+	Role        string                `json:"role"`
+	Tag         string                `json:"tag,omitempty"`
+	Message     string                `json:"message"`
+	Text        string                `json:"text,omitempty"`
+	Selector    string                `json:"selector,omitempty"`
+	Target      map[string]any        `json:"target,omitempty"`
+	Attachments []protocol.Attachment `json:"attachments,omitempty"`
+	At          time.Time             `json:"at"`
+	SeenAt      *time.Time            `json:"seen_at,omitempty"`
+	WorkingAt   *time.Time            `json:"working_at,omitempty"`
+	DoneAt      *time.Time            `json:"done_at,omitempty"`
 }
 
 type PromptPost struct {
