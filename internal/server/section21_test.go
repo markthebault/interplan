@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,54 +105,69 @@ func TestSessionAndArtifactRoutesRender(t *testing.T) {
 	sessionReq := httptest.NewRequest(http.MethodGet, "/session/"+key, nil)
 	sessionRec := httptest.NewRecorder()
 	Handler(store, watcher).ServeHTTP(sessionRec, sessionReq)
-	if sessionRec.Code != http.StatusOK || !strings.Contains(sessionRec.Body.String(), "<iframe") {
-		t.Fatalf("session route = %d, body %s", sessionRec.Code, sessionRec.Body.String())
-	}
-	if !strings.Contains(sessionRec.Body.String(), "id=\"annotate\"") || !strings.Contains(sessionRec.Body.String(), "queueAnnotation") {
-		t.Fatalf("session route did not include annotation UI: %s", sessionRec.Body.String())
-	}
-	if !strings.Contains(sessionRec.Body.String(), "new EventSource") {
-		t.Fatalf("session route did not include SSE connection: %s", sessionRec.Body.String())
-	}
-
-	artifactReq := httptest.NewRequest(http.MethodGet, "/artifact/"+key+"/index.html", nil)
-	artifactRec := httptest.NewRecorder()
-	Handler(store, watcher).ServeHTTP(artifactRec, artifactReq)
-	if artifactRec.Code != http.StatusOK {
-		t.Fatalf("artifact route = %d, body %s", artifactRec.Code, artifactRec.Body.String())
-	}
-	if !strings.Contains(artifactRec.Body.String(), "window.interplan") {
-		t.Fatalf("artifact did not include SDK injection: %s", artifactRec.Body.String())
-	}
 	body := sessionRec.Body.String()
-	if !strings.Contains(body, "attachFrameAnnotation") || !strings.Contains(body, "selectorFor") || !strings.Contains(body, "pickAnnotationTarget") {
-		t.Fatalf("session route did not include annotation capture code: %s", sessionRec.Body.String())
+	if sessionRec.Code != http.StatusOK || !strings.Contains(body, "<iframe") {
+		t.Fatalf("session route = %d, body %s", sessionRec.Code, body)
 	}
-	for _, required := range []string{"maybeCaptureSelection", "suppressNextClick", "normalizeSelectionText", "elementFromSelectionRange"} {
-		if !strings.Contains(body, required) {
-			t.Fatalf("session route did not include text annotation helper %q: %s", required, body)
-		}
+	if !strings.Contains(body, `sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"`) {
+		t.Fatalf("session route missing sandboxed iframe attribute")
 	}
-	for _, required := range []string{"annotationHoverOutline", "updateAnnotationHoverOutline", "hideAnnotationHoverOutline", "frameMouseMoveHandler", "frameMouseLeaveHandler", "frameScrollHandler", "selectionIsActive"} {
-		if !strings.Contains(body, required) {
-			t.Fatalf("session route did not include annotation hover helper %q: %s", required, body)
-		}
+	if strings.Contains(body, "allow-same-origin") {
+		t.Fatalf("session route must not grant allow-same-origin")
+	}
+	if !strings.Contains(body, `id="annotate"`) || !strings.Contains(body, "queueAnnotation") {
+		t.Fatalf("session route did not include annotation UI")
+	}
+	if !strings.Contains(body, "new EventSource") {
+		t.Fatalf("session route did not include SSE connection")
 	}
 	for _, required := range []string{"friendlyTargetLabel", "displaySnippet", "Text selected:", "Comment on selected text", "Comment on this "} {
 		if !strings.Contains(body, required) {
-			t.Fatalf("session route did not include friendly annotation copy %q: %s", required, body)
+			t.Fatalf("session route did not include friendly annotation copy %q", required)
 		}
 	}
 	for _, required := range []string{"session-ended", "Session ended", "markSessionEnded", "initialSessionEnded"} {
 		if !strings.Contains(body, required) {
-			t.Fatalf("session route did not include ended-session UI %q: %s", required, body)
+			t.Fatalf("session route did not include ended-session UI %q", required)
+		}
+	}
+	for _, required := range []string{"interplan:requestInit", "interplan:openAnnotation", "interplan:collectRequest", "interplan:restoreScroll"} {
+		if !strings.Contains(body, required) {
+			t.Fatalf("session route did not include postMessage bridge %q", required)
 		}
 	}
 	if !containsAny(body, `tag:"text"`, `tag: "text"`) {
-		t.Fatalf("session route did not include text prompt tag: %s", body)
+		t.Fatalf("session route did not include text prompt tag")
 	}
 	if !containsAny(body, `kind:"text"`, `kind: "text"`) {
-		t.Fatalf("session route did not include text target kind: %s", body)
+		t.Fatalf("session route did not include text target kind")
+	}
+
+	// Annotation picking, hover outline, text selection, and table-cell helpers live in the injected SDK
+	artifactReq := httptest.NewRequest(http.MethodGet, "/artifact/"+key+"/index.html", nil)
+	artifactRec := httptest.NewRecorder()
+	Handler(store, watcher).ServeHTTP(artifactRec, artifactReq)
+	artifactBody := artifactRec.Body.String()
+	if artifactRec.Code != http.StatusOK {
+		t.Fatalf("artifact route = %d, body %s", artifactRec.Code, artifactBody)
+	}
+	for _, required := range []string{
+		"window.interplan",
+		"selectorFor",
+		"pickAnnotationTarget",
+		"maybeCaptureSelection",
+		"suppressNextClick",
+		"normalizeSelectionText",
+		"elementFromSelectionRange",
+		"interplan-hover-outline",
+		"updateAnnotationHoverOutline",
+		"hideAnnotationHoverOutline",
+		"selectionIsActive",
+		"extractTableTargetMeta",
+	} {
+		if !strings.Contains(artifactBody, required) {
+			t.Fatalf("artifact SDK did not include %q", required)
+		}
 	}
 }
 
@@ -167,49 +183,75 @@ func TestEndSessionRequestsShutdown(t *testing.T) {
 	}
 	key := session.Key(canonical)
 
-	for _, tc := range []struct {
-		name string
-		req  func() *http.Request
-	}{
-		{
-			name: "end button",
-			req: func() *http.Request {
-				return httptest.NewRequest(http.MethodPost, "/api/"+key+"/end", nil)
-			},
-		},
-		{
-			name: "send and end",
-			req: func() *http.Request {
-				body := bytes.NewBufferString(`{"prompts":[{"tag":"message","prompt":"Done"}],"endSession":true}`)
-				return httptest.NewRequest(http.MethodPost, "/api/"+key+"/prompts", body)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := session.NewStore(filepath.Join(t.TempDir(), "state.json"))
-			watcher := NewFileWatcher(false)
-			defer watcher.Stop()
-			if _, err := store.Open(canonical, session.URLFor(key, 37917), false); err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			shutdowns := 0
-			rec := httptest.NewRecorder()
-			HandlerWithShutdown(store, watcher, func() { shutdowns++ }).ServeHTTP(rec, tc.req())
-			if rec.Code != http.StatusOK {
-				t.Fatalf("end request = %d, body %s", rec.Code, rec.Body.String())
-			}
-			if shutdowns != 1 {
-				t.Fatalf("shutdown calls = %d", shutdowns)
-			}
-			sess, err := store.GetByKey(key)
-			if err != nil {
-				t.Fatalf("GetByKey: %v", err)
-			}
-			if sess.Status != "ended" || sess.EndedBy != "user" {
-				t.Fatalf("session not ended by user: %+v", sess)
-			}
-		})
-	}
+	t.Run("end button", func(t *testing.T) {
+		store := session.NewStore(filepath.Join(t.TempDir(), "state.json"))
+		watcher := NewFileWatcher(false)
+		defer watcher.Stop()
+		if _, err := store.Open(canonical, session.URLFor(key, 37917), false); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		shutdowns := 0
+		h := HandlerWithShutdown(store, watcher, func() { shutdowns++ })
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/"+key+"/end", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("end request = %d, body %s", rec.Code, rec.Body.String())
+		}
+		if shutdowns != 1 {
+			t.Fatalf("shutdown calls = %d, want 1", shutdowns)
+		}
+		sess, err := store.GetByKey(key)
+		if err != nil {
+			t.Fatalf("GetByKey: %v", err)
+		}
+		if sess.Status != "ended" || sess.EndedBy != "user" {
+			t.Fatalf("session not ended by user: %+v", sess)
+		}
+	})
+
+	t.Run("send and end", func(t *testing.T) {
+		store := session.NewStore(filepath.Join(t.TempDir(), "state.json"))
+		watcher := NewFileWatcher(false)
+		defer watcher.Stop()
+		if _, err := store.Open(canonical, session.URLFor(key, 37917), false); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		shutdowns := 0
+		h := HandlerWithShutdown(store, watcher, func() { shutdowns++ })
+
+		body := bytes.NewBufferString(`{"prompts":[{"tag":"message","prompt":"Done"}],"endSession":true}`)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/"+key+"/prompts", body))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("send and end request = %d, body %s", rec.Code, rec.Body.String())
+		}
+
+		// Drain the final prompt via /api/poll so deferred shutdown fires once feedback is delivered.
+		pollRec := httptest.NewRecorder()
+		pollReq := httptest.NewRequest(http.MethodGet, "/api/poll?file="+url.QueryEscape(canonical)+"&timeoutMs=0", nil)
+		h.ServeHTTP(pollRec, pollReq)
+		if pollRec.Code != http.StatusOK {
+			t.Fatalf("poll after send and end = %d, body %s", pollRec.Code, pollRec.Body.String())
+		}
+		var pollOut protocol.PollResponse
+		if err := json.NewDecoder(pollRec.Body).Decode(&pollOut); err != nil {
+			t.Fatalf("decode poll response: %v", err)
+		}
+		if len(pollOut.Prompts) != 1 || pollOut.Prompts[0].Prompt != "Done" || !pollOut.Session.SessionEnded {
+			t.Fatalf("unexpected poll response: %+v", pollOut)
+		}
+
+		if shutdowns != 1 {
+			t.Fatalf("shutdown calls = %d, want 1", shutdowns)
+		}
+		sess, err := store.GetByKey(key)
+		if err != nil {
+			t.Fatalf("GetByKey: %v", err)
+		}
+		if sess.Status != "ended" || sess.EndedBy != "user" {
+			t.Fatalf("session not ended by user: %+v", sess)
+		}
+	})
 }
 
 func TestEndedSessionChromeIsDisabled(t *testing.T) {
@@ -240,9 +282,9 @@ func TestEndedSessionChromeIsDisabled(t *testing.T) {
 		t.Fatalf("session route = %d, body %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, required := range []string{"const initialSessionEnded = true", "class=\"ended-banner\"", "Session ended", "markSessionEnded(\"Session ended.\")"} {
+	for _, required := range []string{`"initialSessionEnded":true`, `class="ended-banner"`, `Session ended`, `markSessionEnded("Session ended.")`} {
 		if !strings.Contains(body, required) {
-			t.Fatalf("ended session chrome missing %q: %s", required, body)
+			t.Fatalf("ended session chrome missing %q", required)
 		}
 	}
 }

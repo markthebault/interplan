@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -20,7 +21,7 @@ func renderChromeForTest(sess *session.Session) string {
 	return rec.Body.String()
 }
 
-func TestChromeTopBarConversationAndUXFeatures(t *testing.T) {
+func TestChromeEmbeddedAssetsAndSandboxedIframe(t *testing.T) {
 	body := renderChromeForTest(&session.Session{
 		Key:    "abc123",
 		File:   `/tmp/review <plan> & "notes".html`,
@@ -32,10 +33,96 @@ func TestChromeTopBarConversationAndUXFeatures(t *testing.T) {
 		t.Fatalf("expected HTML-escaped file path in chrome")
 	}
 
-	// Top bar controls, revisions popover, presence badge, sidebar toggle
-	topBar := []string{
+	// Sandboxed opaque-origin iframe WITHOUT allow-same-origin
+	wantIframe := `<iframe id="artifact" title="Artifact preview" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="/artifact/abc123/index.html"></iframe>`
+	if !strings.Contains(body, wantIframe) {
+		t.Fatalf("expected sandboxed iframe %q in chrome", wantIframe)
+	}
+	if strings.Contains(body, "allow-same-origin") {
+		t.Fatalf("chrome must NOT grant allow-same-origin to artifact iframe")
+	}
+
+	// Must never touch same-origin iframe internals directly
+	for _, forbidden := range []string{
+		"frame.contentDocument",
+		"contentWindow.document",
+		"contentWindow.location.reload",
+		"contentWindow.interplan",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("chrome must not access opaque-origin iframe via %q", forbidden)
+		}
+	}
+
+	// Safe JSON config block
+	cfgRaw := extractScriptContent(t, body, `<script id="interplan-config" type="application/json">`)
+	var cfg chromeConfig
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		t.Fatalf("invalid interplan-config JSON %q: %v", cfgRaw, err)
+	}
+	if cfg.Key != "abc123" || cfg.BrowserToken != "" || cfg.InitialSessionEnded {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestChromeBrowserTokenWiringAndEscaping(t *testing.T) {
+	body := renderChromeForTest(&session.Session{
+		Key:          "abc123",
+		BrowserToken: "0123456789abcdef0123456789abcdef",
+		File:         "/tmp/doc.html",
+		Status:       "open",
+	})
+
+	wantSrc := `src="/artifact/abc123/0123456789abcdef0123456789abcdef/index.html"`
+	if !strings.Contains(body, wantSrc) {
+		t.Fatalf("expected tokenized artifact iframe src %q", wantSrc)
+	}
+
+	cfgRaw := extractScriptContent(t, body, `<script id="interplan-config" type="application/json">`)
+	var cfg chromeConfig
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		t.Fatalf("invalid interplan-config JSON: %v", err)
+	}
+	if cfg.BrowserToken != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("browserToken = %q", cfg.BrowserToken)
+	}
+
+	// Token propagation in chrome.js
+	for _, needle := range []string{
+		`X-Interplan-Session`,
+		`"?t=" + encodeURIComponent(browserToken)`,
+		`withTokenQuery`,
+		`isSafeAttachmentUrl`,
+		`rawUrl.startsWith("/api/")`,
+	} {
+		if !strings.Contains(body, needle) {
+			t.Errorf("chrome missing capability-token handling %q", needle)
+		}
+	}
+
+	// Script-breakout defense in JSON config
+	evilBody := renderChromeForTest(&session.Session{
+		Key:    `bad</script><script>alert(1)</script>`,
+		File:   "/tmp/doc.html",
+		Status: "open",
+	})
+	if strings.Contains(evilBody, `bad</script>`) {
+		t.Fatalf("unencoded </script> leaked into interplan-config JSON")
+	}
+}
+
+func TestChromeTopBarConversationAccessibilityAndUXFeatures(t *testing.T) {
+	body := renderChromeForTest(&session.Session{
+		Key:    "abc123",
+		File:   "/tmp/doc.html",
+		Status: "open",
+	})
+
+	required := []string{
+		// Top bar, revisions, presence, sidebar
 		`<strong>Interplan</strong>`,
 		`id="annotate"`,
+		`aria-pressed="true"`,
 		`id="revisionsWrap" hidden`,
 		`id="revisionsBtn"`,
 		`id="revisionsPopover" hidden`,
@@ -45,6 +132,8 @@ func TestChromeTopBarConversationAndUXFeatures(t *testing.T) {
 		`Agent listening`,
 		`Agent working`,
 		`No agent listening`,
+		`Reconnecting...`,
+		`Disconnected`,
 		`id="toggleSidebar"`,
 		`id="sidebarBadge"`,
 		`id="endOnly"`,
@@ -57,15 +146,7 @@ func TestChromeTopBarConversationAndUXFeatures(t *testing.T) {
 		`borderStyle: "double"`,
 		`borderStyle: "groove"`,
 		`borderStyle: "ridge"`,
-	}
-	for _, needle := range topBar {
-		if !strings.Contains(body, needle) {
-			t.Errorf("chrome missing top bar / revisions / presence feature %q", needle)
-		}
-	}
-
-	// Unified conversation panel, SSE state + 3s fallback polling, receipts, markdown, queued edit/remove
-	conversation := []string{
+		// Conversation, receipts, markdown, queued edit, locate buttons
 		`id="chatFeed"`,
 		`id="chips"`,
 		`"/api/" + key + "/chat"`,
@@ -88,49 +169,60 @@ func TestChromeTopBarConversationAndUXFeatures(t *testing.T) {
 		`editBtn.textContent = "Edit"`,
 		`removeBtn.textContent = "Remove"`,
 		`scrollArtifactToSelector`,
+		`locate-btn`,
+		// PostMessage bridge & reload & security
+		`event.source !== frame.contentWindow`,
+		`interplan:requestInit`,
+		`interplan:setAnnotate`,
+		`interplan:modalState`,
+		`interplan:openAnnotation`,
+		`interplan:scroll`,
+		`interplan:restoreScroll`,
+		`interplan:collectRequest`,
+		`interplan:collectResponse`,
+		`interplan:commitInputs`,
+		`interplan:toggleAnnotate`,
+		`artifact_version`,
+		`reloadArtifactFrame`,
+		// Reliability & safety
+		`let sending = false`,
+		`Sending...`,
+		`clearAttachmentList`,
+		`AbortController`,
+		`ALLOWED_IMAGE_MIME`,
+		`MAX_ATTACHMENT_BYTES`,
+		`commitOpenChipEdit`,
+		`patchBubbleReceipts`,
+		`syncEmptyState`,
+		`hydratedChat`,
+		`QuotaExceededError`,
+		`sanitizeStoredQueuedItem`,
+		// Accessibility & UX polish
+		`role="dialog"`,
+		`aria-modal="true"`,
+		`aria-labelledby="modalTitle"`,
+		`trapModalTabFocus`,
+		`aria-live="polite"`,
+		`:focus-visible`,
+		`Send (" + queued.length + ")"`,
+		`IS_MAC`,
+		`Discard & End?`,
+		`@media (max-width: 860px)`,
 	}
-	for _, needle := range conversation {
+	for _, needle := range required {
 		if !strings.Contains(body, needle) {
-			t.Errorf("chrome missing conversation / receipt / markdown / queue feature %q", needle)
+			t.Errorf("chrome missing expected feature %q", needle)
 		}
 	}
 
-	// Table-cell awareness, keyboard shortcuts, link following, draft persistence, DOM snapshot, 409 handling, responsive layout
-	interactions := []string{
-		`extractTableTargetMeta`,
-		`table_column`,
-		`table_row`,
-		`colSpan`,
-		`rowSpan`,
-		`scope`,
-		`isComposing`,
-		`DRAFT_STORAGE_KEY`,
-		`sessionStorage.setItem(DRAFT_STORAGE_KEY`,
-		`sessionStorage.getItem(DRAFT_STORAGE_KEY`,
-		`interplan:toggleAnnotate`,
-		`IS_MAC`,
-		`window.open(link.href, "_blank", "noopener,noreferrer")`,
-		`hasModalContent`,
-		`extractClipboardImages`,
-		`bindImageDropAndPaste`,
-		`uploadAttachmentEntry`,
-		`renderAttachmentGallery`,
-		`/attachments`,
-		`composerAttachBtn`,
-		`modalAttachBtn`,
-		`collectDomSnapshot`,
-		`collectNativeInputs`,
-		`res.status === 409`,
-		`data-interplan-action`,
-		`data-interplan-annotate`,
-		`· Interplan`,
-		`data:image/svg+xml`,
-		`@media (max-width: 860px)`,
+	// Ensure interplan:queuePrompt never auto-sends
+	if strings.Contains(body, `if(p.send === true) send(false)`) {
+		t.Errorf("chrome must never auto-send on interplan:queuePrompt")
 	}
-	for _, needle := range interactions {
-		if !strings.Contains(body, needle) {
-			t.Errorf("chrome missing interaction / shortcut / safety feature %q", needle)
-		}
+
+	// Verify light modal palette (old dark modal background removed)
+	if strings.Contains(body, `background:#0b1017`) {
+		t.Errorf("expected modal palette aligned to light chrome theme")
 	}
 }
 
@@ -141,9 +233,10 @@ func TestChromeEndedState(t *testing.T) {
 		Status: "ended",
 	})
 	for _, needle := range []string{
-		`const initialSessionEnded = true;`,
+		`"initialSessionEnded":true`,
 		`class="ended-banner"`,
 		`markSessionEnded("Session ended.")`,
+		`if(initialSessionEnded)`,
 	} {
 		if !strings.Contains(body, needle) {
 			t.Errorf("ended chrome missing %q", needle)
@@ -156,21 +249,29 @@ func TestChromeScriptSyntaxAndMarkdownSafety(t *testing.T) {
 		t.Skip("node not available in PATH")
 	}
 
-	body := renderChromeForTest(&session.Session{
-		Key:    "syntax-key",
-		File:   "/tmp/doc.html",
-		Status: "open",
-	})
-	script := extractScriptContent(t, body, "<script>")
+	// 1. Verify embedded chrome.js parses cleanly directly
+	checkEmbedCmd := exec.Command("node", "--check")
+	checkEmbedCmd.Stdin = bytes.NewBufferString(chromeJS)
+	if output, err := checkEmbedCmd.CombinedOutput(); err != nil {
+		t.Fatalf("node --check failed on embedded chrome.js: %v\n%s", err, string(output))
+	}
 
-	// 1. Verify JS parses cleanly
+	// 2. Verify rendered HTML's inline chrome script parses cleanly
+	body := renderChromeForTest(&session.Session{
+		Key:          "syntax-key",
+		BrowserToken: "abcdef0123456789abcdef0123456789",
+		File:         "/tmp/doc.html",
+		Status:       "open",
+	})
+	script := extractScriptContent(t, body, "<script>\n")
+
 	checkCmd := exec.Command("node", "--check")
 	checkCmd.Stdin = bytes.NewBufferString(script)
 	if output, err := checkCmd.CombinedOutput(); err != nil {
-		t.Fatalf("node --check failed on chrome script: %v\n%s", err, string(output))
+		t.Fatalf("node --check failed on rendered chrome script: %v\n%s", err, string(output))
 	}
 
-	// 2. Extract and functionally test escapeHTML + renderInlineMarkdown + renderMarkdown
+	// 3. Extract and functionally test escapeHTML + renderInlineMarkdown + renderMarkdown
 	startFn := strings.Index(script, "function escapeHTML(")
 	endFn := strings.Index(script, "function formatTime(")
 	if startFn < 0 || endFn <= startFn {
@@ -221,98 +322,5 @@ console.log("OK");
 	runCmd.Stdin = bytes.NewBufferString(harness)
 	if output, err := runCmd.CombinedOutput(); err != nil {
 		t.Fatalf("markdown safety harness failed: %v\n%s", err, string(output))
-	}
-
-	// 3. Extract and functionally test extractTableTargetMeta
-	startTbl := strings.Index(script, "function textFor(")
-	endTbl := strings.Index(script, "function hideAnnotationHoverOutline(")
-	if startTbl < 0 || endTbl <= startTbl {
-		t.Fatalf("could not locate table target helpers in chrome script")
-	}
-	tableFunctions := script[startTbl:endTbl]
-	tableHarness := tableFunctions + `
-const assert = require("assert");
-
-function makeCell(tag, text, opts = {}) {
-  return {
-    tagName: tag.toUpperCase(),
-    innerText: text,
-    textContent: text,
-    colSpan: opts.colSpan || 1,
-    rowSpan: opts.rowSpan || 1,
-    cellIndex: opts.cellIndex ?? 0,
-    _attrs: opts.attrs || {},
-    getAttribute(k) { return this._attrs[k] ?? null; },
-    closest(sel) {
-      if (sel === "tr") return this._row || null;
-      if (sel === "table") return this._table || null;
-      if (sel === "thead") return this._inThead ? {} : null;
-      return null;
-    }
-  };
-}
-function makeRow(cells, opts = {}) {
-  const row = {
-    cells,
-    previousElementSibling: opts.prev || null,
-    parentElement: opts.parent || {},
-    querySelector(sel) {
-      if (sel === "th") return cells.find(c => c.tagName === "TH") || null;
-      return null;
-    },
-    closest(sel) {
-      if (sel === "thead") return opts.inThead ? {} : null;
-      return null;
-    }
-  };
-  cells.forEach((c, idx) => { c._row = row; c.cellIndex = idx; c._inThead = !!opts.inThead; });
-  return row;
-}
-function bindTable(headRows, bodyRows) {
-  const table = { tHead: headRows.length ? { rows: headRows } : null, rows: [...headRows, ...bodyRows] };
-  bodyRows.forEach((r, i) => { if (i > 0) r.previousElementSibling = bodyRows[i - 1]; });
-  for (const r of [...headRows, ...bodyRows]) {
-    for (const c of r.cells) c._table = table;
-  }
-  return table;
-}
-
-// Case 1: Clean thead + <th scope="row">
-{
-  const hRow = makeRow([makeCell("th", "Service"), makeCell("th", "Latency"), makeCell("th", "Status")], { inThead: true });
-  const bRow = makeRow([makeCell("th", "Auth", { attrs: { scope: "row" } }), makeCell("td", "12ms"), makeCell("td", "OK")]);
-  bindTable([hRow], [bRow]);
-  const meta = extractTableTargetMeta(bRow.cells[1]);
-  assert.strictEqual(meta.table_column, "Latency");
-  assert.strictEqual(meta.table_row, "Auth");
-}
-
-// Case 2: Merged colspan header omits table_column rather than guessing
-{
-  const hRow = makeRow([makeCell("th", "Service"), makeCell("th", "Metrics", { colSpan: 2 })], { inThead: true });
-  const bRow = makeRow([makeCell("th", "Billing", { attrs: { scope: "row" } }), makeCell("td", "40ms"), makeCell("td", "OK")]);
-  bindTable([hRow], [bRow]);
-  const meta = extractTableTargetMeta(bRow.cells[1]);
-  assert.strictEqual(meta.table_column, undefined);
-  assert.strictEqual(meta.table_row, "Billing");
-}
-
-// Case 3: Prior row with rowspan > 1 omits ambiguous headers
-{
-  const hRow = makeRow([makeCell("th", "Group"), makeCell("th", "Item"), makeCell("th", "Value")], { inThead: true });
-  const bRow1 = makeRow([makeCell("td", "Core", { rowSpan: 2 }), makeCell("td", "API"), makeCell("td", "99%")]);
-  const bRow2 = makeRow([makeCell("td", "Worker"), makeCell("td", "98%")]);
-  bindTable([hRow], [bRow1, bRow2]);
-  const meta = extractTableTargetMeta(bRow2.cells[1]);
-  assert.strictEqual(meta.table_column, undefined);
-  assert.strictEqual(meta.table_row, undefined);
-}
-
-console.log("TABLE_OK");
-`
-	tableCmd := exec.Command("node")
-	tableCmd.Stdin = bytes.NewBufferString(tableHarness)
-	if output, err := tableCmd.CombinedOutput(); err != nil {
-		t.Fatalf("table target harness failed: %v\n%s", err, string(output))
 	}
 }
