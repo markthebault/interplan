@@ -4,34 +4,48 @@ on:
   release:
     types:
       - published
+  workflow_call:
+    inputs:
+      tag_name:
+        description: Release tag to build and upload binaries for
+        required: true
+        type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release-binaries:
     name: Build and upload release binaries
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+          ref: ${{ inputs.tag_name || github.event.release.tag_name }}
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
 
+      - name: Vet
+        run: go vet ./...
+
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
 
       - name: Build release binaries
-        run: ./scripts/build-release.sh "${{ github.event.release.tag_name }}"
+        env:
+          TAG_NAME: ${{ inputs.tag_name || github.event.release.tag_name }}
+        run: ./scripts/build-release.sh "$TAG_NAME"
 
       - name: Upload binaries to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber
+          TAG_NAME: ${{ inputs.tag_name || github.event.release.tag_name }}
+        run: gh release upload "$TAG_NAME" dist/* --clobber

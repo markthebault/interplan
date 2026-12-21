@@ -15,13 +15,27 @@ need() {
 
 need uname
 need mktemp
+need tar
+need awk
+need sed
 
 if command -v curl >/dev/null 2>&1; then
-  fetch() { curl -fsSL "$1"; }
-  download() { curl -fsSL "$1" -o "$2"; }
+  resolve_latest_tag() {
+    latest_url="$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")" || return 1
+    printf '%s\n' "$latest_url" | sed -n 's#.*/releases/tag/\([^/?#]*\).*#\1#p'
+  }
+  download() {
+    curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+  }
 elif command -v wget >/dev/null 2>&1; then
-  fetch() { wget -qO- "$1"; }
-  download() { wget -qO "$2" "$1"; }
+  resolve_latest_tag() {
+    wget --https-only --secure-protocol=TLSv1_2 --server-response --spider "https://github.com/$repo/releases/latest" 2>&1 \
+      | awk 'tolower($1) == "location:" && $2 ~ /\/releases\/tag\// { loc = $2 } END { sub(/\r$/, "", loc); print loc }' \
+      | sed -n 's#.*/releases/tag/\([^/?#]*\).*#\1#p'
+  }
+  download() {
+    wget --https-only --secure-protocol=TLSv1_2 -qO "$2" "$1"
+  }
 else
   fail "required command not found: curl or wget"
 fi
@@ -50,9 +64,15 @@ if [ -z "$install_dir" ]; then
   fi
 fi
 
-latest_json="$(fetch "https://api.github.com/repos/$repo/releases/latest")"
-tag="$(printf '%s\n' "$latest_json" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+tag="${INTERPLAN_VERSION:-}"
+if [ -z "$tag" ]; then
+  tag="$(resolve_latest_tag)" || fail "could not determine latest release tag"
+fi
 [ -n "$tag" ] || fail "could not determine latest release tag"
+
+if ! printf '%s\n' "$tag" | awk '/^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$/ { ok = 1 } END { exit !ok }'; then
+  fail "invalid release tag: $tag"
+fi
 
 archive="interplan_${tag}_${os}_${arch}.tar.gz"
 base_url="https://github.com/$repo/releases/download/$tag"
@@ -60,31 +80,44 @@ archive_url="$base_url/$archive"
 checksums_url="$base_url/checksums.txt"
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+staged=""
+cleanup() {
+  rm -rf "$tmp"
+  if [ -n "$staged" ] && [ -e "$staged" ]; then
+    rm -f "$staged"
+  fi
+}
+trap cleanup EXIT INT TERM
 
 echo "Installing interplan $tag for $os/$arch"
 download "$archive_url" "$tmp/$archive" || fail "could not download $archive_url"
 download "$checksums_url" "$tmp/checksums.txt" || fail "could not download $checksums_url"
 
-expected="$(grep " $archive\$" "$tmp/checksums.txt" | awk '{print $1}')"
+expected="$(awk -v f="$archive" '$2 == f { print tolower($1); exit }' "$tmp/checksums.txt")"
 [ -n "$expected" ] || fail "checksum for $archive not found"
+if ! printf '%s\n' "$expected" | awk 'length($0) == 64 && /^[0-9a-f]+$/ { ok = 1 } END { exit !ok }'; then
+  fail "invalid checksum format for $archive"
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-  actual="$(sha256sum "$tmp/$archive" | awk '{print $1}')"
+  actual="$(sha256sum "$tmp/$archive" | awk '{ print tolower($1) }')"
 elif command -v shasum >/dev/null 2>&1; then
-  actual="$(shasum -a 256 "$tmp/$archive" | awk '{print $1}')"
+  actual="$(shasum -a 256 "$tmp/$archive" | awk '{ print tolower($1) }')"
 else
   fail "required command not found: sha256sum or shasum"
 fi
 
 [ "$actual" = "$expected" ] || fail "checksum mismatch for $archive"
 
-tar -xzf "$tmp/$archive" -C "$tmp" || fail "could not extract $archive"
-[ -x "$tmp/$binary" ] || fail "archive did not contain executable $binary"
+tar -xzf "$tmp/$archive" -C "$tmp" "$binary" || fail "could not extract $binary from $archive"
+[ -f "$tmp/$binary" ] && [ ! -L "$tmp/$binary" ] || fail "archive did not contain regular file $binary"
 
 mkdir -p "$install_dir"
-cp "$tmp/$binary" "$install_dir/$binary"
-chmod 755 "$install_dir/$binary"
+staged="$(mktemp "$install_dir/.${binary}.tmp.XXXXXX")"
+cp "$tmp/$binary" "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$install_dir/$binary"
+staged=""
 
 echo "Installed $binary to $install_dir/$binary"
 

@@ -2,8 +2,21 @@
 set -euo pipefail
 
 version="${1:?version is required}"
+if [[ ! "$version" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+  echo "invalid version: $version (expected [A-Za-z0-9._+-]+)" >&2
+  exit 1
+fi
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dist="$root/dist"
+tmp=""
+
+cleanup() {
+  if [[ -n "$tmp" && -d "$tmp" ]]; then
+    rm -rf "$tmp"
+  fi
+}
+trap cleanup EXIT
 
 rm -rf "$dist"
 mkdir -p "$dist"
@@ -33,10 +46,12 @@ for platform in "${platforms[@]}"; do
   fi
 
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
 
   echo "Building $platform"
-  GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$tmp/$bin" ./cmd/interplan
+  (
+    cd "$root"
+    GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$tmp/$bin" ./cmd/interplan
+  )
 
   cp "$root/LICENSE" "$tmp/LICENSE"
   cp "$root/README.md" "$tmp/README.md"
@@ -48,10 +63,17 @@ for platform in "${platforms[@]}"; do
   fi
 
   rm -rf "$tmp"
-  trap - EXIT
+  tmp=""
 done
 
 (
   cd "$dist"
-  shasum -a 256 * > checksums.txt
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 -- *.tar.gz *.zip > checksums.txt
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -- *.tar.gz *.zip > checksums.txt
+  else
+    echo "required command not found: shasum or sha256sum" >&2
+    exit 1
+  fi
 )

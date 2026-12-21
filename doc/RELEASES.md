@@ -6,9 +6,9 @@ Interplan uses GitHub Actions, Conventional Commits, and Release Please to autom
 
 There are three automation layers:
 
-1. **CI**: runs tests and formatting checks on pull requests and pushes to `main`.
+1. **CI**: runs formatting, `go vet`, `go test -race`, `go build`, and `shellcheck` on pull requests and pushes to `main`.
 2. **Release Please**: watches commits on `main`, computes the next version, and opens or updates a release pull request.
-3. **Release binaries**: builds platform binaries and uploads them to the GitHub Release.
+3. **Release binaries**: reusable workflow (`release.yml`) invoked by `release-please.yml` (and on published releases) to build platform binaries and upload them to the GitHub Release.
 
 ## Daily Development Flow
 
@@ -85,7 +85,7 @@ After that merge, Release Please automatically creates:
 - a GitHub Release;
 - release notes based on the changelog.
 
-Then the release binary workflow builds and uploads these assets:
+Then `release-please.yml` invokes `.github/workflows/release.yml` via `workflow_call` to run tests, build platform archives, and upload these assets:
 
 ```text
 interplan_vX.Y.Z_darwin_amd64.tar.gz
@@ -96,11 +96,11 @@ interplan_vX.Y.Z_windows_amd64.zip
 checksums.txt
 ```
 
-The release workflow passes the GitHub release tag into `scripts/build-release.sh`, and the build script embeds it into the binary with Go linker flags. That means a release binary prints the tag it was built from:
+The release workflow passes the GitHub release tag via environment variable into `scripts/build-release.sh`, and the build script embeds it into the binary with Go linker flags. That means a release binary prints the tag it was built from:
 
 ```sh
 interplan --version
-# interplan v0.2.0
+# interplan v0.3.0
 ```
 
 Snapshot binaries use a `snapshot-<short-sha>` version, and local builds without release flags report `interplan dev`.
@@ -173,8 +173,10 @@ Run:
 
 ```sh
 gofmt -w .
-go test ./...
+go vet ./...
+go test -race ./...
 go build -o ./bin/interplan ./cmd/interplan
+shellcheck scripts/*.sh
 ```
 
 Do not commit generated release archives from `dist/`.
@@ -188,5 +190,5 @@ Do not commit generated release archives from `dist/`.
 release-please-config.json
 .release-please-manifest.json
 scripts/build-release.sh
-scripts/changelog.sh
+scripts/install.sh
 ```
