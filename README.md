@@ -2,7 +2,7 @@
 
 Interplan is a local browser review loop for coding agents.
 
-It lets an agent create an HTML artifact, open it in your browser, collect your visual annotations and comments, reply in a live Conversation panel, and iterate through a structured CLI protocol.
+It lets an agent create an HTML artifact, open it in your browser, collect your visual annotations, screenshots, form inputs, and comments, reply in a live Conversation panel, and iterate through a structured CLI protocol.
 
 Use it for things that are easier to review visually than in chat:
 
@@ -15,9 +15,35 @@ Use it for things that are easier to review visually than in chat:
 - prototypes
 - design reviews
 
+## Architecture
+
+```text
++-----------------------+     X-Interplan-Token + JSON     +----------------------------------+
+|     Coding Agent      | -------------------------------> |     Local Interplan Server       |
+|  interplan open/poll  | <------------------------------- |  127.0.0.1:37917 (loopback)      |
+|  reply / end / stop   |      TOON / JSON feedback        |  - Host allowlist + CSRF guard   |
++-----------------------+                                  |  - SSE (/sse/{key}) live updates |
+           |                                               |  - state.json + server.json      |
+           | writes standalone .html                       +----------------------------------+
+           v                                                  |                           |
++-----------------------+       file watcher                  | /session/{key}?t=<tok>    | /artifact/{key}/{tok}/*
+|  Dedicated Temp Dir   | ------------------------------------+                           | (symlink-safe)
+|  $(mktemp -d)/plan.html                                     v                           v
++-----------------------+                          +--------------------------------------------------+
+                                                   | Browser Chrome (/session/{key})                  |
+                                                   | - Conversation panel, presence & receipts        |
+                                                   | - Image attachments & queued annotations         |
+                                                   |   +------------------------------------------+   |
+                                                   |   | Sandboxed Opaque-Origin Artifact Iframe  |   |
+                                                   |   | (sandbox without allow-same-origin)      |   |
+                                                   |   | <--- validated postMessage bridge --->   |   |
+                                                   |   +------------------------------------------+   |
+                                                   +--------------------------------------------------+
+```
+
 ## Quick Start
 
-Install the Interplan CLI:
+Install the Interplan CLI (macOS and Linux):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/markthebault/interplan/main/scripts/install.sh | sh
@@ -33,44 +59,74 @@ Then ask your coding agent to create or open an Interplan artifact for browser r
 
 ## Use With Coding Agents
 
-After installing the skill, invoke it from your coding agent with a prompt and an HTML file path.
+After installing the skill, ask any coding agent that supports Agent Skills or shell commands to create and review an artifact in a dedicated temp directory.
 
-Pi:
+Agent-neutral prompt:
 
 ```text
-/skill:interplan Create a browser-reviewable implementation plan /tmp/plan.html
+Use Interplan to create a browser-reviewable implementation plan in a dedicated temp directory (mktemp -d) and poll for my feedback.
+```
+
+Gemini:
+
+```text
+Use the interplan skill to build a browser-reviewable architecture plan in a dedicated temp directory and wait for my annotations.
+```
+
+Claude:
+
+```text
+/interplan Create a browser-reviewable implementation plan in a dedicated temp directory and iterate on my browser feedback.
 ```
 
 Codex:
 
 ```text
-$interplan Create a browser-reviewable implementation plan /tmp/plan.html
+$interplan Create a browser-reviewable implementation plan in a dedicated temp directory.
 ```
 
-You can also ask naturally if your agent auto-loads skills:
+Pi:
 
 ```text
-Use Interplan to create a browser-reviewable architecture plan at /tmp/architecture.html
+/skill:interplan Create a browser-reviewable implementation plan in a dedicated temp directory.
 ```
 
 The agent can pull built-in guidance with `interplan design` and `interplan playbook <id>`, open the artifact, immediately run `interplan poll`, apply browser feedback, reply via `interplan reply` or `--agent-reply`, and continue until you end the session.
 
 ## Install Details
 
-The CLI installer downloads the latest GitHub Release for your platform, verifies `checksums.txt`, and installs `interplan` into `/usr/local/bin` or `$HOME/.local/bin`.
+The installer downloads the latest GitHub Release for macOS or Linux over HTTPS (TLS 1.2+), verifies `checksums.txt`, extracts only the `interplan` binary, and installs it atomically into `/usr/local/bin` or `$HOME/.local/bin`.
 
-To choose another install directory:
+Install into a custom directory:
 
 ```sh
-INTERPLAN_INSTALL_DIR="$HOME/bin" sh -c "$(curl -fsSL https://raw.githubusercontent.com/markthebault/interplan/main/scripts/install.sh)"
+curl -fsSL https://raw.githubusercontent.com/markthebault/interplan/main/scripts/install.sh | INTERPLAN_INSTALL_DIR="$HOME/bin" sh
 ```
 
-Coding agents need the Interplan skill so they know when to create browser-reviewable artifacts, how to poll for feedback, and when to stop. The skill install command places the skill in an Agent Skills-compatible location for supported coding agents.
+Pin a specific release version:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/markthebault/interplan/main/scripts/install.sh | INTERPLAN_VERSION=v0.3.0 sh
+```
+
+### Windows Manual Install
+
+1. Download `interplan_vX.Y.Z_windows_amd64.zip` and `checksums.txt` from [GitHub Releases](https://github.com/markthebault/interplan/releases).
+2. Verify the archive checksum with `Get-FileHash -Algorithm SHA256 .\interplan_vX.Y.Z_windows_amd64.zip` against `checksums.txt`.
+3. Extract `interplan.exe` and place it in a folder on your `PATH`.
+
+Alternatively, build from source on any platform with Go 1.24+:
+
+```sh
+go install github.com/markthebault/interplan/cmd/interplan@latest
+```
+
+Coding agents need the Interplan skill so they know when to create browser-reviewable artifacts, how to poll for feedback, and when to stop. The `npx skills` command places the skill in an Agent Skills-compatible location for supported coding agents.
 
 ## How it works
 
 1. The agent checks design guidance (`interplan design`) and an optional artifact playbook (`interplan playbook plan`).
-2. The agent writes a standalone HTML file.
+2. The agent writes a standalone HTML file into a dedicated temp directory (for example, `$(mktemp -d)/plan.html`).
 3. The agent runs:
 
    ```sh
@@ -78,7 +134,7 @@ Coding agents need the Interplan skill so they know when to create browser-revie
    ```
 
 4. Interplan starts a local server and opens a browser review page.
-5. You review the artifact in the browser—clicking elements, highlighting text, filling forms, or typing general feedback.
+5. You review the artifact in the browser—clicking elements, highlighting text, annotating table cells, attaching screenshots, filling forms, or typing general feedback.
 6. The agent immediately waits for feedback with:
 
    ```sh
@@ -94,10 +150,11 @@ The key behavior is that the agent does not ask you to "let me know when done". 
 
 ## Basic usage
 
-Create an artifact:
+Create an artifact in a dedicated temp directory:
 
 ```sh
-cat > /tmp/plan.html <<'HTML'
+dir="$(mktemp -d)"
+cat > "$dir/plan.html" <<'HTML'
 <!doctype html>
 <html>
   <head><meta charset="utf-8"><title>Plan</title></head>
@@ -120,20 +177,20 @@ interplan playbook plan
 Open an artifact for review:
 
 ```sh
-interplan /tmp/plan.html
+interplan "$dir/plan.html"
 ```
 
 Wait for feedback:
 
 ```sh
-interplan poll /tmp/plan.html
+interplan poll "$dir/plan.html"
 ```
 
 Send a standalone reply (inline or multi-line Markdown from stdin/file):
 
 ```sh
-interplan reply /tmp/plan.html --agent-reply "Updated the timeline section."
-interplan reply /tmp/plan.html --agent-reply-file - <<'MD'
+interplan reply "$dir/plan.html" --agent-reply "Updated the timeline section."
+interplan reply "$dir/plan.html" --agent-reply-file - <<'MD'
 Updated the rollout plan:
 - Added phase 2 rollback steps
 - Highlighted changes in the Revisions legend
@@ -143,19 +200,20 @@ MD
 Use JSON output if needed:
 
 ```sh
-interplan poll /tmp/plan.html --json
+interplan poll "$dir/plan.html" --json
 ```
 
 Take over an existing poll listener if another caller is still attached:
 
 ```sh
-interplan poll /tmp/plan.html --takeover
+interplan poll "$dir/plan.html" --takeover
 ```
 
-End a session from the CLI or stop the background server:
+List sessions, end a session from the CLI, or stop the background server:
 
 ```sh
-interplan end /tmp/plan.html
+interplan list
+interplan end "$dir/plan.html"
 interplan stop
 ```
 
@@ -169,6 +227,7 @@ interplan --version
 
 ```sh
 interplan                         # list sessions
+interplan list                    # list sessions
 interplan <file.html>             # open or resume a browser review session
 interplan open <file.html>        # same as above
 interplan poll <file.html>        # wait for browser feedback
@@ -187,7 +246,7 @@ Useful flags:
 ```sh
 --json                            # print JSON instead of TOON
 --no-open                         # do not open the browser automatically
---expose-external                 # bind to 0.0.0.0 and return a LAN URL
+--expose-external                 # bind to 0.0.0.0 and return a LAN URL (trusted networks only)
 --reopen                          # reopen a user-ended session
 --port <port>                     # local server port (default 37917)
 --timeout-ms 30000                # bound a poll wait
@@ -197,29 +256,53 @@ Useful flags:
 --version                         # print the binary version
 ```
 
+## Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `INTERPLAN_PORT` | `37917` | Override the local HTTP server port (when `--port` is not passed). |
+| `INTERPLAN_NO_OPEN` | unset | Set to `1` or `true` to disable automatic browser launch on `open`. |
+| `INTERPLAN_ALLOWED_HOSTS` | unset | Comma- or space-separated extra hostnames/IPs permitted by the `Host` header allowlist. |
+| `INTERPLAN_IDLE_TIMEOUT` | `30m` | Auto-shutdown timeout when idle (Go duration, e.g. `15m`; set `0` or `off` to disable). |
+| `INTERPLAN_INSTALL_DIR` | `/usr/local/bin` or `~/.local/bin` | Target directory used by `scripts/install.sh`. |
+| `INTERPLAN_VERSION` | latest release | Pin a specific release tag (e.g. `v0.3.0`) in `scripts/install.sh`. |
+
+## Security Model
+
+Interplan is designed for safe local review of HTML artifacts generated by coding agents:
+
+- **Loopback by default**: The server binds to `127.0.0.1` (`port 37917`) unless `--expose-external` is explicitly passed.
+- **Authenticated CLI control API**: On startup, the server generates a 32-byte random hex token (`crypto/rand`) stored with `0600` permissions in per-port server metadata (`server.json`, or `server-<port>.json` for custom ports). All CLI control routes (`GET /api/sessions`, `POST /api/sessions`, `GET/POST /api/poll`, `POST /api/agent-reply`, `POST /api/end`, and `POST /shutdown`) require `X-Interplan-Token`.
+- **Per-session browser capability tokens**: Browser routes (`/session/{key}`, `/sse/{key}`, `/api/{key}/*`, and `/artifact/{key}/{token}/*`) are gated by a random per-session capability token (`?t=<token>` or `X-Interplan-Session`).
+- **DNS rebinding defense (`Host` allowlist)**: Every request is checked against an allowlist of `Host` values—only `127.0.0.1`, `localhost`, and `::1` in loopback mode, plus local interface IPs and machine hostname when `--expose-external` is active, plus any entries in `INTERPLAN_ALLOWED_HOSTS`.
+- **Sandboxed opaque-origin artifact iframe**: Artifacts render inside `<iframe sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox">` (without `allow-same-origin`) and communicate with the browser chrome solely over a validated `postMessage` bridge. Artifact scripts cannot access chrome DOM, call `/api/*`, inject `javascript:` links, or auto-submit prompts without an explicit user click.
+- **CSRF & header hardening**: Mutating `POST` routes enforce `Sec-Fetch-Site` and `Origin`/`Referer` host matching plus JSON content-type and body size limits. Responses set `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` / `Content-Security-Policy: frame-ancestors 'none'` on the chrome shell, and `Content-Security-Policy: frame-ancestors 'self'` on artifact frames.
+- **Symlink-safe asset & attachment serving**: Only regular `.html`/`.htm` files can be opened as artifacts. Relative asset serving resolves symlinks (`EvalSymlinks`), confines paths strictly inside the artifact's directory, and disables directory listings. Uploaded image attachments are scoped per session key and served with `Content-Security-Policy: default-src 'none'`. Place artifacts in a dedicated directory (such as `mktemp -d`) rather than bare `/tmp/` so unrelated sibling files are never alongside the artifact.
+
+> **Warning on `--expose-external`**: Passing `--expose-external` intentionally binds the server to `0.0.0.0` over plain HTTP so you can review artifacts from another device (such as a phone, tablet, or remote workstation). **Use `--expose-external` only on trusted private networks or VPNs** (for example, Tailscale or a trusted home/office LAN)—never on untrusted or public Wi-Fi.
+
 ## What the browser provides
 
 The browser review UI supports:
 
-- local iframe preview of the artifact with collapsible sidebar
+- sandboxed opaque-origin iframe preview of the artifact with collapsible sidebar
 - unified Conversation panel with live presence badge (`Agent listening`, `Agent working`, `No agent listening`), Markdown agent replies, and 3-stage delivery receipts (**Seen**, **Working**, **Done**)
 - element, selected-text, and table-cell (row + column header) annotations
-- image attachments in both the annotation modal and composer (paste screenshots, drag-and-drop, or file picker; stored locally and returned as file paths in `interplan poll`)
+- image attachments in both the annotation modal and composer (paste screenshots, drag-and-drop, or file picker; stored locally per session and returned as file paths in `interplan poll`)
 - queued note cards with inline **Edit** (scrolling back to the target) and **Remove**, plus session-scoped draft persistence across reloads
-- structured input collection from native form controls, `data-interplan-question`, and `data-interplan-action`
+- dirty-only structured input collection from native form controls (`input`, `textarea`, `select`, radios, checkboxes), `data-interplan-question`, and `data-interplan-action`
 - opt-in **Revisions** legend popover (`data-interplan-revisions` + `data-interplan-revision`) with step-through **Reveal** highlighting
 - keyboard shortcuts:
   - `Cmd/Ctrl+I` to toggle Annotate/Explore mode (works from chrome or inside the iframe)
   - `Enter` to send/queue, `Shift+Enter` for a newline, `Cmd/Ctrl+Enter` to queue and immediately send from the annotation modal, `Escape` to close when empty
-  - `Cmd+click` (macOS) / `Ctrl+click` (Linux/Windows) to follow links while in Annotate mode
+  - `Cmd+click` (macOS) / `Ctrl+click` (Linux/Windows) to follow `http`/`https` links while in Annotate mode
 - automatic live reload via SSE when the artifact file changes, preserving scroll position
-- local security: Origin/Referer CSRF protection on mutating routes and token-authenticated `/shutdown`
 
 The source HTML file remains portable. Interplan injects review behavior only when serving the artifact through the local review server.
 
 ## Local state & server lifecycle
 
-Interplan stores session state and running server metadata (`server.json`) locally.
+Interplan stores session state and running server metadata (`server.json`, or `server-<port>.json` for custom ports) locally.
 
 macOS:
 
@@ -246,9 +329,12 @@ Feedback is queued in local state until `interplan poll` delivers it to the agen
 
 ## Development
 
-Run tests:
+Requires **Go 1.24+**.
+
+Run vet and tests:
 
 ```sh
+go vet ./...
 go test -race ./...
 ```
 
@@ -258,7 +344,7 @@ Build locally:
 go build -o ./bin/interplan ./cmd/interplan
 ```
 
-Local builds without release flags report `interplan dev`. Release binaries embed the GitHub release tag at build time, so `interplan --version` reports values like `interplan v0.2.0`.
+Local builds without release flags report `interplan dev`. Release binaries embed the GitHub release tag at build time, so `interplan --version` reports values like `interplan v0.3.0`.
 
 Manual browser demo:
 
@@ -274,4 +360,11 @@ See [`doc/RELEASES.md`](doc/RELEASES.md).
 
 ## Roadmap
 
-The remaining feature specification is tracked in [`doc/REMAINING_FEATURES_SPEC.md`](doc/REMAINING_FEATURES_SPEC.md).
+Planned enhancements beyond the current release:
+
+- **Mermaid SVG node annotation**: diagram-aware SVG node picker producing `tag: "mermaid-node"` with diagram and node IDs.
+- **Browser layout audit & open-time gate**: automated detection of horizontal overflow, clipped/overlapping text, and optional `--no-gate` bypass.
+- **Standalone HTML export**: `interplan export <file>` to inline local CSS, images, and fonts into a portable single-file snapshot.
+- **Local sharing & hook setup**: `interplan share <file> --provider local-dir` and `interplan setup hooks`.
+
+See [`doc/IMPLEMENTATION_STATUS.md`](doc/IMPLEMENTATION_STATUS.md) for a detailed breakdown of shipped and planned capabilities.
