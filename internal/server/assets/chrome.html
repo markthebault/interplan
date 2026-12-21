@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Interplan Review</title>
+<style>
+{{.CSS}}
+</style>
+</head>
+<body>
+<header>
+  <strong>Interplan</strong>
+  <button id="annotate" type="button" aria-pressed="true" title="Toggle annotate mode">Annotate</button>
+  <div class="revisions-wrap" id="revisionsWrap" hidden>
+    <button id="revisionsBtn" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="revisionsPopover">Revisions</button>
+    <div class="revisions-popover" id="revisionsPopover" hidden>
+      <div class="revisions-head">
+        <strong>Revisions</strong>
+        <button id="revealRevision" type="button">Reveal</button>
+      </div>
+      <div class="revisions-list" id="revisionsList"></div>
+      <div class="revisions-status" id="revisionsStatus" aria-live="polite"></div>
+    </div>
+  </div>
+  <button id="reload" type="button" aria-label="Reload artifact">Reload</button>
+  <span class="spacer"></span>
+  <span id="presenceBadge" class="presence-badge presence-idle" aria-live="polite"><span class="presence-dot" aria-hidden="true"></span><span id="presenceText">No agent listening</span></span>
+  <button id="toggleSidebar" type="button" aria-expanded="true" aria-controls="sidebar" aria-label="Toggle review panel" title="Toggle review panel">Panel <span class="sidebar-badge" id="sidebarBadge" hidden>0</span></button>
+  <button id="endOnly" type="button">End Session</button>
+</header>
+<main><iframe id="artifact" title="Artifact preview" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="{{.ArtifactSrc}}"></iframe></main>
+<aside id="sidebar" aria-label="Review conversation">
+  <div class="aside-header">
+    <h1>Interplan Review</h1>
+    <div class="meta">{{.File}}</div>
+  </div>
+  <div class="conversation-scroll" id="conversationScroll">
+    <div class="chat-feed" id="chatFeed"></div>
+    <div class="chips" id="chips"></div>
+  </div>
+  <div class="composer" id="composerBox">
+    <div class="att-strip" id="composerAttachments"></div>
+    <textarea id="prompt" aria-label="Review comment" placeholder="Comment or paste screenshot (Enter to send, Shift+Enter for newline)"></textarea>
+    <input type="file" id="composerFileInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+    <div class="actions"><button class="primary" id="send" type="button">Send</button><button id="end" type="button">Send &amp; End</button><button type="button" id="composerAttachBtn" aria-label="Attach image to comment" title="Attach or paste image (PNG, JPEG, WebP, GIF)">Attach image</button></div>
+    <div id="status" role="status" aria-live="polite"></div>
+  </div>
+</aside>
+<div class="ended-banner" id="endedBanner" role="status" aria-live="polite">Session ended</div>
+<div class="modal-backdrop" id="modal" aria-hidden="true">
+  <div class="modal" id="modalBox" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <h2 id="modalTitle">Annotate element</h2>
+    <div class="target" id="modalTarget"></div>
+    <div class="att-strip" id="modalAttachments"></div>
+    <textarea id="annotationText" aria-label="Element annotation" placeholder="Annotation for this UI element (paste or drop screenshots here)"></textarea>
+    <input type="file" id="modalFileInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+    <div class="modal-hint" id="modalHint" aria-live="polite"></div>
+    <div class="actions"><button id="cancelAnnotation" type="button">Cancel</button><button type="button" id="modalAttachBtn" aria-label="Attach image to annotation" title="Attach or paste image (PNG, JPEG, WebP, GIF)">Attach image</button><button class="primary" id="queueAnnotation" type="button">Queue</button></div>
+  </div>
+</div>
+<script id="interplan-config" type="application/json">{{.ConfigJSON}}</script>
+<script>
+{{.JS}}
+</script>
+</body>
+</html>

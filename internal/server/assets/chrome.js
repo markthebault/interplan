@@ -1,0 +1,1864 @@
+(function(){
+  const configEl = document.getElementById("interplan-config");
+  let config = {};
+  if(configEl){
+    try {
+      const parsed = JSON.parse(configEl.textContent || "{}");
+      if(parsed && typeof parsed === "object") config = parsed;
+    } catch {}
+  }
+  const key = typeof config.key === "string" ? config.key : "";
+  const browserToken = typeof config.browserToken === "string" ? config.browserToken : "";
+  const initialSessionEnded = config.initialSessionEnded === true;
+
+  const DRAFT_STORAGE_KEY = "interplan:draft:" + key;
+  const SIDEBAR_STORAGE_KEY = "interplan:sidebarCollapsed";
+  const IS_MAC = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+  const MOD_KEY = IS_MAC ? "⌘" : "Ctrl+";
+  const MAX_ATTACHMENTS_PER_PROMPT = 4;
+  const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+  const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+  const REVISION_SWATCHES = [
+    {color: "#2563eb", borderStyle: "solid",  bg: "rgba(37,99,235,0.14)"},
+    {color: "#059669", borderStyle: "dashed", bg: "rgba(5,150,105,0.14)"},
+    {color: "#d97706", borderStyle: "dotted", bg: "rgba(217,119,6,0.14)"},
+    {color: "#7c3aed", borderStyle: "double", bg: "rgba(124,58,237,0.14)"},
+    {color: "#dc2626", borderStyle: "groove", bg: "rgba(220,38,38,0.14)"},
+    {color: "#0891b2", borderStyle: "ridge",  bg: "rgba(8,145,178,0.14)"}
+  ];
+
+  const frame = document.getElementById("artifact");
+  const baseArtifactSrc = frame ? (frame.getAttribute("src") || "") : "";
+  const prompt = document.getElementById("prompt");
+  const statusEl = document.getElementById("status");
+  const annotateBtn = document.getElementById("annotate");
+  const reloadBtn = document.getElementById("reload");
+  const sendBtn = document.getElementById("send");
+  const endBtn = document.getElementById("end");
+  const endOnlyBtn = document.getElementById("endOnly");
+  const chips = document.getElementById("chips");
+  const chatFeed = document.getElementById("chatFeed");
+  const conversationScroll = document.getElementById("conversationScroll");
+  const modal = document.getElementById("modal");
+  const modalBox = document.getElementById("modalBox");
+  const composerBox = document.getElementById("composerBox");
+  const composerAttachmentsEl = document.getElementById("composerAttachments");
+  const composerFileInput = document.getElementById("composerFileInput");
+  const composerAttachBtn = document.getElementById("composerAttachBtn");
+  const modalAttachmentsEl = document.getElementById("modalAttachments");
+  const modalFileInput = document.getElementById("modalFileInput");
+  const modalAttachBtn = document.getElementById("modalAttachBtn");
+  const annotationText = document.getElementById("annotationText");
+  const modalTitle = document.getElementById("modalTitle");
+  const modalTarget = document.getElementById("modalTarget");
+  const modalHint = document.getElementById("modalHint");
+  const presenceBadge = document.getElementById("presenceBadge");
+  const presenceText = document.getElementById("presenceText");
+  const toggleSidebarBtn = document.getElementById("toggleSidebar");
+  const sidebarBadge = document.getElementById("sidebarBadge");
+  const revisionsWrap = document.getElementById("revisionsWrap");
+  const revisionsBtn = document.getElementById("revisionsBtn");
+  const revisionsPopover = document.getElementById("revisionsPopover");
+  const revisionsList = document.getElementById("revisionsList");
+  const revisionsStatus = document.getElementById("revisionsStatus");
+  const revealRevisionBtn = document.getElementById("revealRevision");
+
+  const composerAttState = {list: [], generation: 0, container: composerAttachmentsEl};
+  const modalAttState = {list: [], generation: 0, container: modalAttachmentsEl};
+
+  let annotate = !initialSessionEnded;
+  let userToggledAnnotate = false;
+  let pendingTarget = null;
+  let queued = [];
+  let editingQueuedIndex = -1;
+  let editingDraft = null;
+  let focusChipEditorOnRender = false;
+  let chatEntries = [];
+  let hydratedChat = false;
+  let unreadWhileCollapsed = 0;
+  let seenAgentCount = 0;
+  let sidebarCollapsed = false;
+  let revisionsData = [];
+  let selectedRevisionId = "";
+  let revealIndex = 0;
+  let savedScroll = {x: 0, y: 0};
+  let pendingScrollRestore = false;
+  let lastReloadAt = 0;
+  let lastArtifactVersion = null;
+  let sessionEnded = false;
+  let sending = false;
+  let chatPollTimer = null;
+  let sse = null;
+  let sseConnected = false;
+  let collectReqSeq = 0;
+  const pendingCollectRequests = new Map();
+  let lastFocusedBeforeModal = null;
+  let endConfirmPending = false;
+  let endConfirmTimer = null;
+
+  function apiHeaders(extra){
+    const headers = Object.assign({}, extra || {});
+    if(browserToken) headers["X-Interplan-Session"] = browserToken;
+    return headers;
+  }
+
+  function isSafeAttachmentUrl(rawUrl){
+    return typeof rawUrl === "string" && rawUrl.startsWith("/api/") && !rawUrl.startsWith("//");
+  }
+
+  function withTokenQuery(rawUrl){
+    if(!browserToken || !rawUrl) return rawUrl;
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      if(!parsed.searchParams.has("t")){
+        parsed.searchParams.set("t", browserToken);
+      }
+      return parsed.pathname + parsed.search + parsed.hash;
+    } catch {
+      if(/[?&]t=/.test(rawUrl)) return rawUrl;
+      return rawUrl + (rawUrl.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(browserToken);
+    }
+  }
+
+  function postToFrame(msg){
+    if(!frame || !frame.contentWindow) return;
+    try { frame.contentWindow.postMessage(msg, "*"); } catch {}
+  }
+
+  function readyAttachments(state){
+    return (state && state.list ? state.list : [])
+      .filter(item => item && item.status === "ready" && item.data)
+      .map(item => item.data);
+  }
+
+  function hasUploadingAttachments(state){
+    return (state && state.list ? state.list : []).some(item => item && item.status === "uploading");
+  }
+
+  function hasModalContent(){
+    return annotationText.value.trim() !== "" || modalAttState.list.length > 0;
+  }
+
+  function hasUnsentContent(){
+    return queued.length > 0 || prompt.value.trim() !== "" || composerAttState.list.length > 0;
+  }
+
+  function sanitizeStoredAttachment(att){
+    if(!att || typeof att !== "object" || Array.isArray(att)) return null;
+    if(typeof att.id !== "string" || !att.id.trim()) return null;
+    if(!isSafeAttachmentUrl(att.url)) return null;
+    const out = {id: att.id, url: att.url};
+    if(typeof att.filename === "string") out.filename = att.filename;
+    if(typeof att.bytes === "number" && Number.isFinite(att.bytes)) out.bytes = att.bytes;
+    if(typeof att.width === "number" && Number.isFinite(att.width)) out.width = att.width;
+    if(typeof att.height === "number" && Number.isFinite(att.height)) out.height = att.height;
+    if(typeof att.mime_type === "string") out.mime_type = att.mime_type;
+    return out;
+  }
+
+  function sanitizeStoredTarget(t){
+    if(!t || typeof t !== "object" || Array.isArray(t)) return null;
+    const out = {};
+    for(const field of ["kind", "tag", "selector", "text", "context", "label", "action", "table_column", "table_row", "type", "name"]){
+      if(typeof t[field] === "string" && t[field]) out[field] = t[field];
+    }
+    if(typeof t.multiple === "boolean") out.multiple = t.multiple;
+    return Object.keys(out).length ? out : null;
+  }
+
+  function sanitizeStoredQueuedItem(item){
+    if(!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const tag = typeof item.tag === "string" ? item.tag.trim() : "";
+    const body = typeof item.prompt === "string" ? item.prompt.trim() : "";
+    if(!tag || !body) return null;
+    const out = {tag: tag, prompt: body};
+    if(typeof item.text === "string" && item.text) out.text = item.text;
+    if(typeof item.selector === "string" && item.selector) out.selector = item.selector;
+    const qk = typeof item.queueKey === "string" && item.queueKey.trim()
+      ? item.queueKey.trim()
+      : (typeof item.queue_key === "string" && item.queue_key.trim() ? item.queue_key.trim() : "");
+    if(qk){
+      out.queueKey = qk;
+      out.queue_key = qk;
+    }
+    const target = sanitizeStoredTarget(item.target);
+    if(target) out.target = target;
+    if(item.value !== undefined) out.value = item.value;
+    if(Array.isArray(item.attachments)){
+      const cleanAtts = item.attachments.map(sanitizeStoredAttachment).filter(Boolean).slice(0, MAX_ATTACHMENTS_PER_PROMPT);
+      if(cleanAtts.length) out.attachments = cleanAtts;
+    }
+    return out;
+  }
+
+  function saveDraftState(){
+    try {
+      const payload = {
+        queued: queued,
+        composer: prompt.value,
+        composerAttachments: readyAttachments(composerAttState),
+        modalDraft: annotationText.value,
+        modalAttachments: readyAttachments(modalAttState),
+        pendingTarget: pendingTarget,
+        modalOpen: modal.classList.contains("open")
+      };
+      sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    } catch (err) {
+      if(err && (err.name === "QuotaExceededError" || err.code === 22 || err.code === 1014)){
+        if(statusEl) statusEl.textContent = "Draft could not be saved locally (storage full).";
+      }
+    }
+  }
+
+  function clearDraftState(){
+    try { sessionStorage.removeItem(DRAFT_STORAGE_KEY); } catch {}
+  }
+
+  function restoreDraftState(){
+    try {
+      const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+      if(!raw) return;
+      const saved = JSON.parse(raw);
+      if(!saved || typeof saved !== "object" || Array.isArray(saved)) return;
+      if(Array.isArray(saved.queued)){
+        queued = saved.queued.map(sanitizeStoredQueuedItem).filter(Boolean);
+      }
+      if(typeof saved.composer === "string") prompt.value = saved.composer;
+      if(Array.isArray(saved.composerAttachments)){
+        composerAttState.list = saved.composerAttachments
+          .map(sanitizeStoredAttachment)
+          .filter(Boolean)
+          .slice(0, MAX_ATTACHMENTS_PER_PROMPT)
+          .map(att => ({status: "ready", data: att, previewUrl: withTokenQuery(att.url)}));
+      }
+      if(!initialSessionEnded && saved.modalOpen === true){
+        const cleanTarget = sanitizeStoredTarget(saved.pendingTarget);
+        if(cleanTarget){
+          const restoredModalAtts = Array.isArray(saved.modalAttachments)
+            ? saved.modalAttachments
+                .map(sanitizeStoredAttachment)
+                .filter(Boolean)
+                .slice(0, MAX_ATTACHMENTS_PER_PROMPT)
+                .map(att => ({status: "ready", data: att, previewUrl: withTokenQuery(att.url)}))
+            : [];
+          openAnnotation(cleanTarget, typeof saved.modalDraft === "string" ? saved.modalDraft : "", restoredModalAtts);
+        }
+      }
+    } catch {}
+  }
+
+  function formatBytes(n){
+    const v = Number(n || 0);
+    if(v >= 1048576) return (v / 1048576).toFixed(1) + " MB";
+    if(v >= 1024) return Math.round(v / 1024) + " KB";
+    return v + " B";
+  }
+
+  function clearAttachmentList(state, onlyEntries){
+    if(!state) return;
+    if(Array.isArray(onlyEntries)){
+      const removeSet = new Set(onlyEntries);
+      for(const entry of onlyEntries){
+        if(entry && entry.controller){ try { entry.controller.abort(); } catch {} entry.controller = null; }
+        if(entry && entry.objectUrl){ try { URL.revokeObjectURL(entry.objectUrl); } catch {} entry.objectUrl = ""; }
+      }
+      state.list = state.list.filter(entry => !removeSet.has(entry));
+    } else {
+      state.generation++;
+      for(const entry of state.list){
+        if(entry && entry.controller){ try { entry.controller.abort(); } catch {} entry.controller = null; }
+        if(entry && entry.objectUrl){ try { URL.revokeObjectURL(entry.objectUrl); } catch {} entry.objectUrl = ""; }
+      }
+      state.list = [];
+    }
+    renderAttachmentStrip(state);
+  }
+
+  function renderAttachmentStrip(state){
+    const container = state.container;
+    const list = state.list;
+    container.innerHTML = "";
+    list.forEach((entry, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "att-chip" + (entry.status === "error" ? " att-error" : "");
+      let src = "";
+      if(entry.data && isSafeAttachmentUrl(entry.data.url)){
+        src = withTokenQuery(entry.data.url);
+      } else if(entry.previewUrl && (entry.previewUrl.startsWith("blob:") || isSafeAttachmentUrl(entry.previewUrl))){
+        src = entry.previewUrl;
+      }
+      if(src){
+        const img = document.createElement("img");
+        img.className = "att-thumb";
+        img.src = src;
+        img.alt = (entry.data && entry.data.filename) || entry.filename || "image";
+        chip.appendChild(img);
+      }
+      const meta = document.createElement("div");
+      meta.className = "att-meta";
+      const nameEl = document.createElement("span");
+      nameEl.className = "att-name";
+      nameEl.textContent = (entry.data && entry.data.filename) || entry.filename || "pasted-image.png";
+      meta.appendChild(nameEl);
+      const stateEl = document.createElement("span");
+      stateEl.className = "att-state";
+      if(entry.status === "uploading"){
+        stateEl.textContent = "Uploading...";
+      } else if(entry.status === "error"){
+        stateEl.textContent = entry.error || "Upload failed";
+      } else if(entry.data){
+        const dims = (entry.data.width && entry.data.height) ? (entry.data.width + "×" + entry.data.height + " · ") : "";
+        stateEl.textContent = dims + formatBytes(entry.data.bytes);
+      }
+      meta.appendChild(stateEl);
+      chip.appendChild(meta);
+
+      if(entry.status === "error" && entry.file){
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "att-btn";
+        retryBtn.textContent = "Retry";
+        retryBtn.onclick = () => uploadAttachmentEntry(entry, state);
+        chip.appendChild(retryBtn);
+      }
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "att-btn";
+      rmBtn.textContent = "×";
+      rmBtn.title = "Remove image";
+      rmBtn.setAttribute("aria-label", "Remove image " + ((entry.data && entry.data.filename) || entry.filename || ""));
+      rmBtn.onclick = () => {
+        if(entry.controller){ try { entry.controller.abort(); } catch {} entry.controller = null; }
+        if(entry.objectUrl){ try { URL.revokeObjectURL(entry.objectUrl); } catch {} entry.objectUrl = ""; }
+        const curIdx = list.indexOf(entry);
+        if(curIdx >= 0) list.splice(curIdx, 1);
+        renderAttachmentStrip(state);
+        saveDraftState();
+      };
+      chip.appendChild(rmBtn);
+      container.appendChild(chip);
+    });
+  }
+
+  function renderAttachmentGallery(attachments){
+    if(!Array.isArray(attachments) || attachments.length === 0) return null;
+    const wrap = document.createElement("div");
+    wrap.className = "att-gallery";
+    for(const att of attachments){
+      if(!att || !isSafeAttachmentUrl(att.url)) continue;
+      const safeHref = withTokenQuery(att.url);
+      const link = document.createElement("a");
+      link.href = safeHref;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.title = (att.filename || "image") + (att.width && att.height ? (" (" + att.width + "×" + att.height + ")") : "");
+      const img = document.createElement("img");
+      img.src = safeHref;
+      img.alt = att.filename || "Attached image";
+      link.appendChild(img);
+      wrap.appendChild(link);
+    }
+    return wrap.childNodes.length ? wrap : null;
+  }
+
+  async function uploadAttachmentEntry(entry, state){
+    const gen = state.generation;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    entry.controller = controller;
+    entry.status = "uploading";
+    entry.error = "";
+    renderAttachmentStrip(state);
+    try {
+      const form = new FormData();
+      form.append("file", entry.file, entry.filename || "pasted-image.png");
+      const res = await fetch("/api/" + key + "/attachments", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: form,
+        signal: controller ? controller.signal : undefined
+      });
+      if(state.generation !== gen || !state.list.includes(entry)) return;
+      if(res.status === 409){
+        let msg = "Session ended.";
+        try { const d = await res.json(); if(d && d.message) msg = d.message; } catch {}
+        markSessionEnded(msg);
+        return;
+      }
+      if(!res.ok){
+        let msg = "Upload failed (" + res.status + ")";
+        try { const d = await res.json(); if(d && d.message) msg = d.message; } catch {}
+        entry.status = "error";
+        entry.error = msg;
+        entry.controller = null;
+        renderAttachmentStrip(state);
+        return;
+      }
+      const att = await res.json();
+      if(state.generation !== gen || !state.list.includes(entry)) return;
+      if(!att || !isSafeAttachmentUrl(att.url)){
+        entry.status = "error";
+        entry.error = "Invalid attachment URL";
+        entry.controller = null;
+        renderAttachmentStrip(state);
+        return;
+      }
+      entry.status = "ready";
+      entry.data = att;
+      entry.file = null;
+      entry.controller = null;
+      if(entry.objectUrl){ try { URL.revokeObjectURL(entry.objectUrl); } catch {} entry.objectUrl = ""; }
+      renderAttachmentStrip(state);
+      saveDraftState();
+    } catch (err) {
+      if(err && err.name === "AbortError") return;
+      if(state.generation !== gen || !state.list.includes(entry)) return;
+      entry.status = "error";
+      entry.error = "Network error";
+      entry.controller = null;
+      renderAttachmentStrip(state);
+    }
+  }
+
+  function attachFilesToList(files, state, feedbackEl){
+    if(sessionEnded) return;
+    const allFiles = Array.from(files || []).filter(Boolean);
+    if(!allFiles.length) return;
+    for(const file of allFiles){
+      const mime = String(file.type || "").toLowerCase();
+      if(!ALLOWED_IMAGE_MIME.has(mime)){
+        if(feedbackEl) feedbackEl.textContent = "Unsupported image type. Allowed: PNG, JPEG, WebP, or GIF.";
+        continue;
+      }
+      if(typeof file.size === "number" && file.size > MAX_ATTACHMENT_BYTES){
+        if(feedbackEl) feedbackEl.textContent = "Image exceeds 10 MB limit (" + formatBytes(file.size) + ").";
+        continue;
+      }
+      if(state.list.length >= MAX_ATTACHMENTS_PER_PROMPT){
+        if(feedbackEl) feedbackEl.textContent = "Up to " + MAX_ATTACHMENTS_PER_PROMPT + " images per note.";
+        break;
+      }
+      const ext = mime.split("/")[1] || "png";
+      const fname = file.name && file.name.trim() ? file.name.trim() : ("screenshot-" + Date.now() + "." + ext.replace("jpeg", "jpg"));
+      let objUrl = "";
+      try { objUrl = URL.createObjectURL(file); } catch {}
+      const entry = {status: "uploading", file: file, filename: fname, previewUrl: objUrl, objectUrl: objUrl, data: null, error: "", controller: null};
+      state.list.push(entry);
+      uploadAttachmentEntry(entry, state);
+    }
+  }
+
+  function extractClipboardImages(event){
+    const cd = event && event.clipboardData;
+    if(!cd) return [];
+    const files = [];
+    if(cd.items && cd.items.length){
+      for(const item of Array.from(cd.items)){
+        if(item && item.kind === "file" && String(item.type || "").toLowerCase().startsWith("image/")){
+          const f = item.getAsFile();
+          if(f) files.push(f);
+        }
+      }
+    }
+    if(!files.length && cd.files && cd.files.length){
+      for(const f of Array.from(cd.files)){
+        if(f && String(f.type || "").toLowerCase().startsWith("image/")) files.push(f);
+      }
+    }
+    return files;
+  }
+
+  function bindImageDropAndPaste(targetEl, dropZoneEl, state, feedbackEl){
+    targetEl.addEventListener("paste", event => {
+      const imgs = extractClipboardImages(event);
+      if(!imgs.length) return;
+      const plain = event.clipboardData ? String(event.clipboardData.getData("text/plain") || "") : "";
+      if(!plain.trim()) event.preventDefault();
+      attachFilesToList(imgs, state, feedbackEl);
+    });
+    dropZoneEl.addEventListener("dragover", event => {
+      if(sessionEnded) return;
+      if(event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files")){
+        event.preventDefault();
+        dropZoneEl.classList.add("drop-active");
+      }
+    });
+    dropZoneEl.addEventListener("dragleave", event => {
+      if(!dropZoneEl.contains(event.relatedTarget)){
+        dropZoneEl.classList.remove("drop-active");
+      }
+    });
+    dropZoneEl.addEventListener("drop", event => {
+      dropZoneEl.classList.remove("drop-active");
+      if(sessionEnded) return;
+      const files = event.dataTransfer && event.dataTransfer.files ? Array.from(event.dataTransfer.files) : [];
+      if(files.length){
+        event.preventDefault();
+        attachFilesToList(files, state, feedbackEl);
+      }
+    });
+  }
+
+  function updateSidebarBadge(){
+    const total = queued.length + unreadWhileCollapsed;
+    if(sidebarCollapsed && total > 0){
+      sidebarBadge.textContent = String(total);
+      sidebarBadge.hidden = false;
+    } else {
+      sidebarBadge.hidden = true;
+    }
+  }
+
+  function updateSendButtonLabel(){
+    if(sending){
+      sendBtn.textContent = "Sending...";
+      endBtn.textContent = "Sending...";
+      sendBtn.disabled = true;
+      endBtn.disabled = true;
+      return;
+    }
+    sendBtn.textContent = queued.length > 0 ? ("Send (" + queued.length + ")") : "Send";
+    endBtn.textContent = "Send & End";
+    if(!sessionEnded){
+      sendBtn.disabled = false;
+      endBtn.disabled = false;
+    }
+  }
+
+  function applySidebarState(collapsed){
+    sidebarCollapsed = !!collapsed;
+    document.body.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+    toggleSidebarBtn.setAttribute("aria-expanded", sidebarCollapsed ? "false" : "true");
+    if(!sidebarCollapsed) unreadWhileCollapsed = 0;
+    try { localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? "1" : "0"); } catch {}
+    updateSidebarBadge();
+  }
+
+  function restoreSidebarState(){
+    try {
+      const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+      applySidebarState(saved === "1");
+    } catch {
+      applySidebarState(false);
+    }
+  }
+
+  function updatePresence(presence){
+    const state = String(presence || "idle").toLowerCase();
+    presenceBadge.classList.remove("presence-listening", "presence-working", "presence-idle", "presence-disconnected");
+    if(state === "listening"){
+      presenceBadge.classList.add("presence-listening");
+      presenceText.textContent = "Agent listening";
+    } else if(state === "working"){
+      presenceBadge.classList.add("presence-working");
+      presenceText.textContent = "Agent working";
+    } else if(state === "reconnecting"){
+      presenceBadge.classList.add("presence-disconnected");
+      presenceText.textContent = "Reconnecting...";
+    } else if(state === "disconnected"){
+      presenceBadge.classList.add("presence-disconnected");
+      presenceText.textContent = "Disconnected";
+    } else {
+      presenceBadge.classList.add("presence-idle");
+      presenceText.textContent = "No agent listening";
+    }
+  }
+
+  function escapeHTML(str){
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function renderInlineMarkdown(escapedLine){
+    const tokens = [];
+    function stash(html){
+      const idx = tokens.length;
+      tokens.push(html);
+      return "\u0000TOK" + idx + "\u0000";
+    }
+    let text = escapedLine.replace(/`([^`]+)`/g, function(_, code){
+      return stash("<code>" + code + "</code>");
+    });
+    text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function(_, label, url){
+      return stash('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>");
+    });
+    text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
+    text = text.replace(/\u0000TOK(\d+)\u0000/g, function(_, idx){
+      return tokens[Number(idx)] || "";
+    });
+    return text;
+  }
+
+  function renderMarkdown(raw){
+    const src = String(raw || "").replace(/\r\n/g, "\n");
+    const lines = src.split("\n");
+    const htmlParts = [];
+    let i = 0;
+
+    while(i < lines.length){
+      const line = lines[i];
+      if(/^\s*```/.test(line)){
+        const codeLines = [];
+        i++;
+        while(i < lines.length && !/^\s*```\s*$/.test(lines[i])){
+          codeLines.push(escapeHTML(lines[i]));
+          i++;
+        }
+        if(i < lines.length) i++;
+        htmlParts.push("<pre><code>" + codeLines.join("\n") + "</code></pre>");
+        continue;
+      }
+      if(/^\s*$/.test(line)){
+        i++;
+        continue;
+      }
+      const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+      if(headingMatch){
+        const level = Math.min(headingMatch[1].length + 2, 5);
+        htmlParts.push("<h" + level + ">" + renderInlineMarkdown(escapeHTML(headingMatch[2].trim())) + "</h" + level + ">");
+        i++;
+        continue;
+      }
+      if(/^\s*[-*]\s+/.test(line)){
+        const items = [];
+        while(i < lines.length && /^\s*[-*]\s+/.test(lines[i])){
+          const content = lines[i].replace(/^\s*[-*]\s+/, "");
+          items.push("<li>" + renderInlineMarkdown(escapeHTML(content)) + "</li>");
+          i++;
+        }
+        htmlParts.push("<ul>" + items.join("") + "</ul>");
+        continue;
+      }
+      if(/^\s*\d+\.\s+/.test(line)){
+        const items = [];
+        while(i < lines.length && /^\s*\d+\.\s+/.test(lines[i])){
+          const content = lines[i].replace(/^\s*\d+\.\s+/, "");
+          items.push("<li>" + renderInlineMarkdown(escapeHTML(content)) + "</li>");
+          i++;
+        }
+        htmlParts.push("<ol>" + items.join("") + "</ol>");
+        continue;
+      }
+      const paraLines = [];
+      while(
+        i < lines.length &&
+        !/^\s*$/.test(lines[i]) &&
+        !/^\s*```/.test(lines[i]) &&
+        !/^#{1,6}\s+/.test(lines[i]) &&
+        !/^\s*[-*]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i])
+      ){
+        paraLines.push(renderInlineMarkdown(escapeHTML(lines[i])));
+        i++;
+      }
+      if(paraLines.length){
+        htmlParts.push("<p>" + paraLines.join("<br>") + "</p>");
+      }
+    }
+    return htmlParts.join("");
+  }
+
+  function formatTime(iso){
+    if(!iso) return "";
+    try {
+      const d = new Date(iso);
+      if(isNaN(d.getTime())) return "";
+      return d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+    } catch {
+      return "";
+    }
+  }
+
+  function friendlyTargetLabel(tag){
+    const value = String(tag || "").toLowerCase();
+    if(/^h[1-6]$/.test(value)) return "heading";
+    if(value === "p") return "paragraph";
+    if(value === "a") return "link";
+    if(value === "button") return "button";
+    if(value === "img") return "image";
+    if(value === "ul" || value === "ol" || value === "li") return "list item";
+    if(value === "table" || value === "tr" || value === "td" || value === "th") return "table";
+    if(value === "nav") return "navigation";
+    if(value === "header") return "header";
+    if(value === "footer") return "footer";
+    if(value === "input" || value === "textarea" || value === "select") return "form field";
+    return "section";
+  }
+
+  function capitalizeLabel(value){
+    const label = String(value || "section");
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  }
+
+  function displaySnippet(value){
+    const normalized = String(value || "").replace(/\s+/g, " ").trim();
+    if(!normalized) return "";
+    const chars = Array.from(normalized);
+    const clipped = chars.length > 90 ? chars.slice(0, 90).join("") + "..." : normalized;
+    return "\"" + clipped + "\"";
+  }
+
+  function anchorLabelForItem(tag, target){
+    const t = target && typeof target === "object" ? target : {};
+    const kind = String(t.kind || tag || "").toLowerCase();
+    if(t.table_row || t.table_column){
+      const parts = ["Table"];
+      if(t.table_row) parts.push("Row " + displaySnippet(t.table_row));
+      if(t.table_column) parts.push("Col " + displaySnippet(t.table_column));
+      return parts.join(" · ");
+    }
+    if(kind === "text") return "Selected text";
+    if(kind === "action") return t.label ? ("Action · " + t.label) : "Action";
+    if(kind === "choice") return t.label ? ("Choice · " + t.label) : "Choice";
+    if(kind === "input") return t.label ? ("Input · " + t.label) : "Form input";
+    if(kind === "message") return "Comment";
+    if(t.tag) return capitalizeLabel(friendlyTargetLabel(t.tag));
+    if(tag && tag !== "message") return capitalizeLabel(tag);
+    return "Comment";
+  }
+
+  function chatEntryKey(entry, idx){
+    if(entry && typeof entry.id === "string" && entry.id) return entry.id;
+    return (entry.role || "u") + ":" + (entry.created_at || "") + ":" + idx;
+  }
+
+  function buildReceiptStages(entry){
+    return [
+      {key: "seen", label: "👀 Seen", at: entry.seen_at, pendingTip: "Waiting for agent to see", reachedPrefix: "Seen at "},
+      {key: "working", label: "🛠️ Working", at: entry.working_at, pendingTip: "Agent has not edited artifact yet", reachedPrefix: "Working since "},
+      {key: "done", label: "✅ Done", at: entry.done_at, pendingTip: "Waiting for agent reply", reachedPrefix: "Done at "}
+    ];
+  }
+
+  function patchBubbleReceipts(bubble, entry){
+    const receipts = bubble.querySelector(".receipts");
+    if(!receipts) return;
+    const badges = receipts.querySelectorAll(".receipt-stage");
+    const stages = buildReceiptStages(entry);
+    stages.forEach((st, idx) => {
+      const badge = badges[idx];
+      if(!badge) return;
+      const reached = !!st.at;
+      if(badge.classList.contains("reached") !== reached){
+        badge.classList.toggle("reached", reached);
+      }
+      const nextTitle = st.at ? (st.reachedPrefix + (formatTime(st.at) || st.at)) : st.pendingTip;
+      if(badge.title !== nextTitle) badge.title = nextTitle;
+    });
+  }
+
+  function createChatBubble(entry, idKey){
+    const isAgent = entry.role === "agent";
+    const bubble = document.createElement("div");
+    bubble.className = "bubble " + (isAgent ? "bubble-agent" : "bubble-user");
+    bubble.dataset.bubbleId = idKey;
+
+    const head = document.createElement("div");
+    head.className = "bubble-head";
+    const selector = !isAgent ? (entry.selector || (entry.target && entry.target.selector) || "") : "";
+    const labelText = isAgent ? "Agent" : anchorLabelForItem(entry.tag, entry.target);
+    if(selector){
+      const anchorBtn = document.createElement("button");
+      anchorBtn.type = "button";
+      anchorBtn.className = "bubble-anchor locate-btn";
+      anchorBtn.textContent = labelText;
+      anchorBtn.title = "Locate element in artifact";
+      anchorBtn.onclick = () => scrollArtifactToSelector(selector);
+      head.appendChild(anchorBtn);
+    } else {
+      const anchor = document.createElement("span");
+      anchor.className = "bubble-anchor";
+      anchor.textContent = labelText;
+      head.appendChild(anchor);
+    }
+    const ts = formatTime(entry.created_at);
+    if(ts){
+      const timeEl = document.createElement("span");
+      timeEl.className = "bubble-time";
+      timeEl.textContent = ts;
+      head.appendChild(timeEl);
+    }
+    bubble.appendChild(head);
+
+    if(!isAgent){
+      const snippet = displaySnippet(entry.text || (entry.target && entry.target.text));
+      if(snippet){
+        const snipEl = document.createElement("div");
+        snipEl.className = "bubble-snippet";
+        snipEl.textContent = snippet;
+        bubble.appendChild(snipEl);
+      }
+      const msgEl = document.createElement("div");
+      msgEl.className = "bubble-body";
+      msgEl.textContent = entry.message || "";
+      bubble.appendChild(msgEl);
+
+      const gallery = renderAttachmentGallery(entry.attachments);
+      if(gallery) bubble.appendChild(gallery);
+
+      const receipts = document.createElement("div");
+      receipts.className = "receipts";
+      for(const st of buildReceiptStages(entry)){
+        const badge = document.createElement("span");
+        badge.className = "receipt-stage" + (st.at ? " reached" : "");
+        badge.textContent = st.label;
+        badge.title = st.at ? (st.reachedPrefix + (formatTime(st.at) || st.at)) : st.pendingTip;
+        receipts.appendChild(badge);
+      }
+      bubble.appendChild(receipts);
+    } else {
+      const msgEl = document.createElement("div");
+      msgEl.className = "bubble-body";
+      msgEl.innerHTML = renderMarkdown(entry.message || "");
+      bubble.appendChild(msgEl);
+    }
+
+    return bubble;
+  }
+
+  function syncEmptyState(){
+    const existingEmpty = chatFeed.querySelector(".chat-empty");
+    const shouldShowEmpty = chatEntries.length === 0 && queued.length === 0;
+    if(shouldShowEmpty){
+      if(!existingEmpty){
+        const empty = document.createElement("div");
+        empty.className = "chat-empty";
+        empty.textContent = "Click any element or highlight text in the artifact to queue an annotation, or send a message below.";
+        chatFeed.appendChild(empty);
+      }
+    } else if(existingEmpty){
+      existingEmpty.remove();
+    }
+  }
+
+  function renderChat(fromServer){
+    const wasNearBottom = conversationScroll.scrollHeight - conversationScroll.scrollTop - conversationScroll.clientHeight < 64;
+
+    const agentCount = chatEntries.filter(e => e && e.role === "agent").length;
+    if(fromServer){
+      if(!hydratedChat){
+        seenAgentCount = agentCount;
+        hydratedChat = true;
+      } else if(sidebarCollapsed && agentCount > seenAgentCount){
+        unreadWhileCollapsed += (agentCount - seenAgentCount);
+        updateSidebarBadge();
+        seenAgentCount = agentCount;
+      } else {
+        seenAgentCount = agentCount;
+      }
+    }
+
+    syncEmptyState();
+
+    const existingNodes = Array.from(chatFeed.querySelectorAll(".bubble[data-bubble-id]"));
+    const nextKeys = chatEntries.map((entry, idx) => chatEntryKey(entry, idx));
+    let canPatch = existingNodes.length <= nextKeys.length;
+    if(canPatch){
+      for(let i = 0; i < existingNodes.length; i++){
+        if(existingNodes[i].dataset.bubbleId !== nextKeys[i]){
+          canPatch = false;
+          break;
+        }
+      }
+    }
+
+    let appended = false;
+    if(canPatch){
+      for(let i = 0; i < existingNodes.length; i++){
+        if(chatEntries[i].role !== "agent"){
+          patchBubbleReceipts(existingNodes[i], chatEntries[i]);
+        }
+      }
+      for(let i = existingNodes.length; i < chatEntries.length; i++){
+        chatFeed.appendChild(createChatBubble(chatEntries[i], nextKeys[i]));
+        appended = true;
+      }
+    } else {
+      for(const node of existingNodes) node.remove();
+      for(let i = 0; i < chatEntries.length; i++){
+        chatFeed.appendChild(createChatBubble(chatEntries[i], nextKeys[i]));
+      }
+      appended = chatEntries.length > 0;
+    }
+
+    if(wasNearBottom && appended){
+      conversationScroll.scrollTop = conversationScroll.scrollHeight;
+    }
+  }
+
+  function reloadArtifactFrame(opts){
+    if(sessionEnded) return;
+    const force = !!(opts && opts.force);
+    const now = Date.now();
+    if(!force && now - lastReloadAt < 200) return;
+    lastReloadAt = now;
+    pendingScrollRestore = true;
+    const sep = baseArtifactSrc.includes("?") ? "&" : "?";
+    frame.src = baseArtifactSrc + sep + "v=" + now;
+  }
+
+  function applyServerState(state){
+    if(!state || typeof state !== "object") return;
+    if(typeof state.artifact_version === "number" && Number.isFinite(state.artifact_version)){
+      if(lastArtifactVersion !== null && state.artifact_version > lastArtifactVersion){
+        reloadArtifactFrame();
+      }
+      lastArtifactVersion = state.artifact_version;
+    }
+    if(Array.isArray(state.chat)){
+      chatEntries = state.chat;
+      renderChat(true);
+    }
+    if(typeof state.presence === "string"){
+      updatePresence(state.presence);
+    }
+    if(state.session_ended && !sessionEnded){
+      const msg = state.ended_by === "agent" ? "Session ended by agent." : "Session ended.";
+      markSessionEnded(msg);
+    }
+  }
+
+  async function fetchChat(){
+    if(sessionEnded) return;
+    try {
+      const res = await fetch("/api/" + key + "/chat", {headers: apiHeaders()});
+      if(!res.ok) return;
+      const data = await res.json();
+      applyServerState(data);
+    } catch {}
+  }
+
+  function startChatPoll(){
+    if(chatPollTimer || sessionEnded) return;
+    chatPollTimer = setInterval(fetchChat, 3000);
+  }
+
+  function stopChatPoll(){
+    if(chatPollTimer){
+      clearInterval(chatPollTimer);
+      chatPollTimer = null;
+    }
+  }
+
+  function connectSSE(){
+    if(sessionEnded || sse) return;
+    const sseUrl = "/sse/" + key + (browserToken ? ("?t=" + encodeURIComponent(browserToken)) : "");
+    sse = new EventSource(sseUrl);
+    sse.addEventListener("connected", () => {
+      sseConnected = true;
+      stopChatPoll();
+    });
+    sse.addEventListener("state", event => {
+      sseConnected = true;
+      stopChatPoll();
+      try {
+        const data = JSON.parse(event.data || "{}");
+        applyServerState(data);
+      } catch {}
+    });
+    sse.addEventListener("reload", () => {
+      reloadArtifactFrame();
+    });
+    sse.onerror = () => {
+      sseConnected = false;
+      if(!sessionEnded){
+        const isClosed = typeof EventSource !== "undefined" && sse && sse.readyState === EventSource.CLOSED;
+        updatePresence(isClosed ? "disconnected" : "reconnecting");
+        startChatPoll();
+      }
+    };
+  }
+
+  function restorePendingScroll(){
+    if(!pendingScrollRestore) return;
+    if(savedScroll.x > 0 || savedScroll.y > 0){
+      postToFrame({type: "interplan:restoreScroll", scrollX: savedScroll.x, scrollY: savedScroll.y});
+    }
+  }
+
+  frame.addEventListener("load", () => {
+    postToFrame({
+      type: "interplan:requestInit",
+      annotate: annotate,
+      userToggled: userToggledAnnotate,
+      modalOpen: modal.classList.contains("open")
+    });
+    if(pendingScrollRestore){
+      setTimeout(() => {
+        restorePendingScroll();
+        pendingScrollRestore = false;
+      }, 50);
+    }
+  });
+
+  function applyAnnotateUI(){
+    annotateBtn.classList.toggle("active", annotate);
+    annotateBtn.setAttribute("aria-pressed", annotate ? "true" : "false");
+    document.body.classList.toggle("annotating", annotate);
+    annotateBtn.textContent = annotate ? "Annotating" : "Annotate";
+    postToFrame({type: "interplan:setAnnotate", annotate: annotate});
+  }
+
+  function setAnnotate(next, fromUser){
+    if(sessionEnded) return;
+    if(fromUser) userToggledAnnotate = true;
+    annotate = !!next;
+    applyAnnotateUI();
+    statusEl.textContent = annotate ? "Annotation mode: click an element or select text." : "Explore mode: interact with the artifact normally.";
+  }
+
+  function resetEndConfirm(){
+    endConfirmPending = false;
+    if(endConfirmTimer){
+      clearTimeout(endConfirmTimer);
+      endConfirmTimer = null;
+    }
+    endOnlyBtn.textContent = "End Session";
+    endOnlyBtn.classList.remove("danger-confirm");
+  }
+
+  function markSessionEnded(message){
+    sessionEnded = true;
+    annotate = false;
+    sending = false;
+    resetEndConfirm();
+    stopChatPoll();
+    clearDraftState();
+    clearAttachmentList(composerAttState);
+    clearAttachmentList(modalAttState);
+    document.body.classList.add("session-ended");
+    document.body.classList.remove("annotating");
+    annotateBtn.classList.remove("active");
+    annotateBtn.setAttribute("aria-pressed", "false");
+    annotateBtn.textContent = "Annotate";
+    postToFrame({type: "interplan:setAnnotate", annotate: false});
+    for(const id of ["annotate", "reload", "send", "end", "endOnly", "queueAnnotation", "revisionsBtn", "revealRevision", "composerAttachBtn", "modalAttachBtn"]){
+      const el = document.getElementById(id);
+      if(el) el.disabled = true;
+    }
+    prompt.disabled = true;
+    annotationText.disabled = true;
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+    revisionsPopover.hidden = true;
+    statusEl.textContent = message || "Session ended.";
+    if(sse){
+      sse.close();
+      sse = null;
+    }
+  }
+
+  function scrollArtifactToSelector(selector){
+    if(!selector) return;
+    postToFrame({type: "interplan:flashSelector", selector: selector});
+  }
+
+  function commitOpenChipEdit(){
+    if(editingQueuedIndex < 0 || !editingDraft || !queued[editingQueuedIndex]) return;
+    const nextVal = String(editingDraft.text || "").trim();
+    const nextAtts = Array.isArray(editingDraft.attachments) ? editingDraft.attachments : [];
+    if(nextVal || nextAtts.length > 0){
+      queued[editingQueuedIndex].prompt = nextVal || "[image attachment]";
+      queued[editingQueuedIndex].attachments = nextAtts;
+    }
+    editingQueuedIndex = -1;
+    editingDraft = null;
+    saveDraftState();
+    renderChips();
+  }
+
+  function upsertQueuedPrompt(item){
+    if(!item || typeof item !== "object") return;
+    const qk = item.queueKey || item.queue_key || "";
+    const copy = Object.assign({}, item);
+    if(qk){
+      copy.queueKey = qk;
+      copy.queue_key = qk;
+      const existingIdx = queued.findIndex(q => (q.queueKey || q.queue_key) === qk);
+      if(existingIdx >= 0){
+        if(existingIdx === editingQueuedIndex) return;
+        queued[existingIdx] = copy;
+      } else {
+        queued.push(copy);
+      }
+    } else {
+      queued.push(copy);
+    }
+    saveDraftState();
+    renderChips();
+    syncEmptyState();
+    updateSidebarBadge();
+    updateSendButtonLabel();
+  }
+
+  function renderChips(){
+    // Preserve active inline editor focus & caret if user is currently editing a chip
+    let activeEditorSel = null;
+    if(editingQueuedIndex >= 0 && document.activeElement && document.activeElement.classList.contains("chip-edit-input")){
+      activeEditorSel = {
+        start: document.activeElement.selectionStart,
+        end: document.activeElement.selectionEnd
+      };
+    }
+
+    chips.innerHTML = "";
+    queued.forEach((item, index) => {
+      const chip = document.createElement("div");
+      chip.className = "chip";
+      const target = item.target || {};
+      const snippet = displaySnippet(target.kind === "text" ? item.text : (item.text || target.text));
+
+      const head = document.createElement("div");
+      head.className = "chip-head";
+      const labelText = anchorLabelForItem(item.tag, target);
+      if(item.selector){
+        const locateBtn = document.createElement("button");
+        locateBtn.type = "button";
+        locateBtn.className = "locate-btn";
+        locateBtn.textContent = labelText;
+        locateBtn.title = "Locate element in artifact";
+        locateBtn.onclick = () => scrollArtifactToSelector(item.selector);
+        head.appendChild(locateBtn);
+      } else {
+        const label = document.createElement("strong");
+        label.textContent = labelText;
+        head.appendChild(label);
+      }
+      const pill = document.createElement("span");
+      pill.className = "chip-pill";
+      pill.textContent = "Queued";
+      head.appendChild(pill);
+      chip.appendChild(head);
+
+      if(snippet){
+        const selection = document.createElement("div");
+        selection.className = "chip-snippet";
+        selection.textContent = snippet;
+        chip.appendChild(selection);
+      }
+
+      if(editingQueuedIndex === index){
+        if(!editingDraft || editingDraft.index !== index){
+          const initAtts = Array.isArray(item.attachments) ? item.attachments.slice() : [];
+          const initText = (item.prompt === "[image attachment]" && initAtts.length > 0) ? "" : (item.prompt || "");
+          editingDraft = {index: index, text: initText, attachments: initAtts};
+        }
+
+        const editor = document.createElement("textarea");
+        editor.className = "chip-edit-input";
+        editor.setAttribute("aria-label", "Edit queued note");
+        editor.value = editingDraft.text;
+        editor.addEventListener("input", () => {
+          if(editingDraft) editingDraft.text = editor.value;
+        });
+        chip.appendChild(editor);
+
+        if(editingDraft.attachments.length > 0){
+          const editAttStrip = document.createElement("div");
+          editAttStrip.className = "att-strip";
+          editingDraft.attachments.forEach((att, attIdx) => {
+            if(!att || !isSafeAttachmentUrl(att.url)) return;
+            const attChip = document.createElement("div");
+            attChip.className = "att-chip";
+            const img = document.createElement("img");
+            img.className = "att-thumb";
+            img.src = withTokenQuery(att.url);
+            img.alt = att.filename || "Attached image";
+            attChip.appendChild(img);
+            const meta = document.createElement("div");
+            meta.className = "att-meta";
+            const nm = document.createElement("span");
+            nm.className = "att-name";
+            nm.textContent = att.filename || "image";
+            meta.appendChild(nm);
+            attChip.appendChild(meta);
+            const rmAttBtn = document.createElement("button");
+            rmAttBtn.type = "button";
+            rmAttBtn.className = "att-btn";
+            rmAttBtn.textContent = "×";
+            rmAttBtn.title = "Remove image";
+            rmAttBtn.setAttribute("aria-label", "Remove attached image");
+            rmAttBtn.onclick = () => {
+              editingDraft.attachments.splice(attIdx, 1);
+              renderChips();
+            };
+            attChip.appendChild(rmAttBtn);
+            editAttStrip.appendChild(attChip);
+          });
+          chip.appendChild(editAttStrip);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "chip-actions";
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "primary";
+        saveBtn.textContent = "Save";
+        const commitEdit = () => {
+          const nextVal = editor.value.trim();
+          const nextAtts = editingDraft ? editingDraft.attachments : [];
+          if(!nextVal && nextAtts.length === 0) return;
+          queued[index].prompt = nextVal || "[image attachment]";
+          queued[index].attachments = nextAtts;
+          editingQueuedIndex = -1;
+          editingDraft = null;
+          saveDraftState();
+          renderChips();
+        };
+        saveBtn.onclick = commitEdit;
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.onclick = () => {
+          editingQueuedIndex = -1;
+          editingDraft = null;
+          renderChips();
+        };
+        editor.addEventListener("keydown", ev => {
+          if(ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229){
+            ev.preventDefault();
+            commitEdit();
+          } else if(ev.key === "Escape"){
+            ev.preventDefault();
+            editingQueuedIndex = -1;
+            editingDraft = null;
+            renderChips();
+          }
+        });
+        actions.appendChild(saveBtn);
+        actions.appendChild(cancelBtn);
+        chip.appendChild(actions);
+        if(activeEditorSel || focusChipEditorOnRender){
+          focusChipEditorOnRender = false;
+          setTimeout(() => {
+            editor.focus();
+            if(activeEditorSel){
+              editor.setSelectionRange(activeEditorSel.start, activeEditorSel.end);
+            } else {
+              editor.setSelectionRange(editor.value.length, editor.value.length);
+            }
+          }, 0);
+        }
+      } else {
+        const body = document.createElement("p");
+        body.textContent = item.prompt || "";
+        chip.appendChild(body);
+
+        const chipGallery = renderAttachmentGallery(item.attachments);
+        if(chipGallery) chip.appendChild(chipGallery);
+
+        const actions = document.createElement("div");
+        actions.className = "chip-actions";
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.textContent = "Edit";
+        editBtn.onclick = () => {
+          if(item.selector) scrollArtifactToSelector(item.selector);
+          editingQueuedIndex = index;
+          editingDraft = null;
+          focusChipEditorOnRender = true;
+          renderChips();
+        };
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.textContent = "Remove";
+        removeBtn.onclick = () => {
+          queued.splice(index, 1);
+          if(editingQueuedIndex === index){
+            editingQueuedIndex = -1;
+            editingDraft = null;
+          } else if(editingQueuedIndex > index){
+            editingQueuedIndex--;
+            if(editingDraft) editingDraft.index = editingQueuedIndex;
+          }
+          saveDraftState();
+          renderChips();
+          syncEmptyState();
+          updateSidebarBadge();
+          updateSendButtonLabel();
+        };
+        actions.appendChild(editBtn);
+        actions.appendChild(removeBtn);
+        chip.appendChild(actions);
+      }
+      chips.appendChild(chip);
+    });
+    syncEmptyState();
+    updateSidebarBadge();
+    updateSendButtonLabel();
+  }
+
+  function openAnnotation(target, initialDraft, initialAttachments){
+    if(sessionEnded) return;
+    lastFocusedBeforeModal = document.activeElement;
+    pendingTarget = target;
+    clearAttachmentList(modalAttState);
+    if(Array.isArray(initialAttachments) && initialAttachments.length){
+      modalAttState.list = initialAttachments.slice(0, MAX_ATTACHMENTS_PER_PROMPT);
+      renderAttachmentStrip(modalAttState);
+    }
+    const label = friendlyTargetLabel(target.tag);
+    const snippet = displaySnippet(target.text);
+    const tableParts = [];
+    if(target.table_row) tableParts.push("Row " + displaySnippet(target.table_row));
+    if(target.table_column) tableParts.push("Col " + displaySnippet(target.table_column));
+    const tableSuffix = tableParts.length ? " (" + tableParts.join(" · ") + ")" : "";
+
+    if(target.kind === "text"){
+      modalTitle.textContent = "Comment on selected text";
+      modalTarget.textContent = "Text selected: " + snippet + tableSuffix;
+      annotationText.placeholder = "Comment on this selected text (paste or drop screenshots here)";
+    } else {
+      modalTitle.textContent = "Comment on this " + label;
+      modalTarget.textContent = (snippet ? "Selected " + label + ": " + snippet : "Selected " + label) + tableSuffix;
+      annotationText.placeholder = "Comment on this " + label + " (paste or drop screenshots here)";
+    }
+    annotationText.value = typeof initialDraft === "string" ? initialDraft : "";
+    modalHint.textContent = "Enter to queue · Shift+Enter for newline · " + MOD_KEY + "Enter to queue & send · Paste/drop images · Esc to close when empty";
+    modal.classList.add("open");
+    modal.setAttribute("aria-hidden", "false");
+    postToFrame({type: "interplan:modalState", open: true});
+    saveDraftState();
+    setTimeout(() => annotationText.focus(), 0);
+  }
+
+  function closeAnnotation(){
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+    postToFrame({type: "interplan:modalState", open: false});
+    pendingTarget = null;
+    annotationText.value = "";
+    clearAttachmentList(modalAttState);
+    saveDraftState();
+    const restoreEl = lastFocusedBeforeModal;
+    lastFocusedBeforeModal = null;
+    if(restoreEl && typeof restoreEl.focus === "function" && document.contains(restoreEl)){
+      try { restoreEl.focus(); } catch {}
+    }
+  }
+
+  function queueCurrentAnnotation(){
+    if(!pendingTarget) return false;
+    if(hasUploadingAttachments(modalAttState)){
+      modalHint.textContent = "Wait for image uploads to finish before queueing.";
+      return false;
+    }
+    const atts = readyAttachments(modalAttState);
+    const text = annotationText.value.trim();
+    if(!text && !atts.length) return false;
+    const promptText = text || "[image attachment]";
+    if(pendingTarget.kind === "text"){
+      const t = {kind: "text", selector: pendingTarget.selector, tag: pendingTarget.tag, text: pendingTarget.text || "", context: pendingTarget.context || ""};
+      if(pendingTarget.table_column) t.table_column = pendingTarget.table_column;
+      if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
+      upsertQueuedPrompt({
+        tag: "text",
+        prompt: promptText,
+        text: pendingTarget.text || "",
+        selector: pendingTarget.selector,
+        target: t,
+        attachments: atts
+      });
+    } else {
+      const t = {kind: "element", selector: pendingTarget.selector, tag: pendingTarget.tag, text: pendingTarget.text || ""};
+      if(pendingTarget.table_column) t.table_column = pendingTarget.table_column;
+      if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
+      upsertQueuedPrompt({
+        tag: "element",
+        prompt: promptText,
+        text: pendingTarget.text || "",
+        selector: pendingTarget.selector,
+        target: t,
+        attachments: atts
+      });
+    }
+    closeAnnotation();
+    return true;
+  }
+
+  function requestArtifactSnapshotAndInputs(){
+    return new Promise(resolve => {
+      if(!frame || !frame.contentWindow){
+        resolve({domSnapshot: "", inputs: [], fingerprints: []});
+        return;
+      }
+      const requestId = "col-" + (++collectReqSeq) + "-" + Date.now();
+      const timer = setTimeout(() => {
+        pendingCollectRequests.delete(requestId);
+        resolve({domSnapshot: "", inputs: [], fingerprints: []});
+      }, 1500);
+      pendingCollectRequests.set(requestId, data => {
+        clearTimeout(timer);
+        pendingCollectRequests.delete(requestId);
+        resolve({
+          domSnapshot: typeof data.domSnapshot === "string" ? data.domSnapshot : "",
+          inputs: Array.isArray(data.inputs) ? data.inputs : [],
+          fingerprints: Array.isArray(data.fingerprints) ? data.fingerprints : []
+        });
+      });
+      try {
+        frame.contentWindow.postMessage({type: "interplan:collectRequest", requestId: requestId}, "*");
+      } catch {
+        clearTimeout(timer);
+        pendingCollectRequests.delete(requestId);
+        resolve({domSnapshot: "", inputs: [], fingerprints: []});
+      }
+    });
+  }
+
+  function toWirePrompt(item){
+    const out = {tag: item.tag, prompt: item.prompt};
+    if(item.text) out.text = item.text;
+    if(item.selector) out.selector = item.selector;
+    const qk = item.queueKey || item.queue_key;
+    if(qk) out.queue_key = qk;
+    if(item.target && typeof item.target === "object") out.target = item.target;
+    if(item.value !== undefined) out.value = item.value;
+    if(Array.isArray(item.attachments) && item.attachments.length){
+      out.attachments = item.attachments.map(att => ({id: att.id, filename: att.filename || ""}));
+    }
+    return out;
+  }
+
+  async function send(endSession){
+    if(sessionEnded || sending) return;
+    resetEndConfirm();
+    commitOpenChipEdit();
+    if(hasUploadingAttachments(composerAttState)){
+      statusEl.textContent = "Wait for image uploads to finish before sending.";
+      return;
+    }
+
+    sending = true;
+    updateSendButtonLabel();
+
+    try {
+      const sentTextRaw = prompt.value;
+      const sentTextTrimmed = sentTextRaw.trim();
+      const sentComposerAttEntries = composerAttState.list.filter(item => item && item.status === "ready" && item.data);
+      const sentComposerAtts = sentComposerAttEntries.map(item => item.data);
+      const sentQueuedSnapshot = queued.slice();
+
+      const collected = await requestArtifactSnapshotAndInputs();
+      const combined = [];
+      const seenKeys = new Map();
+      function addPrompt(p){
+        const qk = p.queueKey || p.queue_key || "";
+        const wire = toWirePrompt(p);
+        if(qk){
+          if(seenKeys.has(qk)){
+            combined[seenKeys.get(qk)] = wire;
+          } else {
+            seenKeys.set(qk, combined.length);
+            combined.push(wire);
+          }
+        } else {
+          combined.push(wire);
+        }
+      }
+      for(const item of sentQueuedSnapshot) addPrompt(item);
+      for(const inputItem of collected.inputs){
+        const qk = inputItem.queueKey || inputItem.queue_key || "";
+        if(qk && seenKeys.has(qk)) continue;
+        addPrompt(inputItem);
+      }
+      if(sentTextTrimmed || sentComposerAtts.length){
+        addPrompt({tag: "message", prompt: sentTextTrimmed || "[image attachment]", attachments: sentComposerAtts});
+      }
+      if(!combined.length && !endSession){
+        statusEl.textContent = "Type a comment, attach an image, or queue an annotation first.";
+        return;
+      }
+
+      let res;
+      try {
+        res = await fetch("/api/" + key + "/prompts", {
+          method: "POST",
+          headers: apiHeaders({"content-type": "application/json"}),
+          body: JSON.stringify({prompts: combined, domSnapshot: collected.domSnapshot, endSession: !!endSession})
+        });
+      } catch {
+        statusEl.textContent = "Send failed.";
+        return;
+      }
+
+      if(res.status === 409){
+        let msg = "Session ended.";
+        try {
+          const errData = await res.json();
+          if(errData && errData.message) msg = errData.message;
+        } catch {}
+        markSessionEnded(msg);
+        return;
+      }
+      if(!res.ok){
+        let errMsg = "Send failed.";
+        try {
+          const errData = await res.json();
+          if(errData && errData.message) errMsg = errData.message;
+        } catch {}
+        statusEl.textContent = errMsg;
+        return;
+      }
+
+      if(collected.fingerprints.length > 0){
+        postToFrame({type: "interplan:commitInputs", fingerprints: collected.fingerprints});
+      }
+
+      statusEl.textContent = endSession ? "Sent and ended." : "Sent.";
+
+      // Only clear the exact text, attachments, and queued items that were sent
+      if(prompt.value === sentTextRaw){
+        prompt.value = "";
+      } else if(sentTextRaw && prompt.value.startsWith(sentTextRaw)){
+        prompt.value = prompt.value.slice(sentTextRaw.length).replace(/^\s+/, "");
+      }
+      if(sentComposerAttEntries.length > 0){
+        clearAttachmentList(composerAttState, sentComposerAttEntries);
+      }
+      if(sentQueuedSnapshot.length > 0){
+        const sentSet = new Set(sentQueuedSnapshot);
+        const editingItem = editingQueuedIndex >= 0 ? queued[editingQueuedIndex] : null;
+        queued = queued.filter(item => !sentSet.has(item));
+        if(editingItem){
+          const nextIdx = queued.indexOf(editingItem);
+          editingQueuedIndex = nextIdx;
+          if(nextIdx < 0) editingDraft = null;
+          else if(editingDraft) editingDraft.index = nextIdx;
+        }
+      }
+      saveDraftState();
+      renderChips();
+      fetchChat();
+      if(endSession) markSessionEnded("Session ended.");
+    } finally {
+      sending = false;
+      updateSendButtonLabel();
+    }
+  }
+
+  function updateDocumentMeta(data){
+    if(!data || typeof data !== "object") return;
+    if(typeof data.title === "string"){
+      const clean = data.title.replace(/\s+/g, " ").trim().slice(0, 120);
+      document.title = clean ? (clean + " · Interplan") : "Interplan Review";
+    }
+    if(typeof data.icon === "string"){
+      const icon = data.icon.trim();
+      if(icon.length <= 8192 && icon.slice(0, 18).toLowerCase() === "data:image/svg+xml"){
+        let link = document.getElementById("interplan-favicon");
+        if(!link){
+          link = document.createElement("link");
+          link.id = "interplan-favicon";
+          link.rel = "icon";
+          document.head.appendChild(link);
+        }
+        link.href = icon;
+      }
+    }
+  }
+
+  function renderRevisions(){
+    if(!Array.isArray(revisionsData) || revisionsData.length === 0){
+      revisionsWrap.hidden = true;
+      revisionsPopover.hidden = true;
+      revisionsBtn.setAttribute("aria-expanded", "false");
+      return;
+    }
+    revisionsWrap.hidden = false;
+    revisionsList.innerHTML = "";
+    revisionsData.slice(0, 6).forEach((rev, idx) => {
+      const swatch = REVISION_SWATCHES[idx % REVISION_SWATCHES.length];
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "revision-item" + (selectedRevisionId === rev.id ? " selected" : "");
+
+      const sw = document.createElement("span");
+      sw.className = "revision-swatch";
+      sw.style.borderColor = swatch.color;
+      sw.style.borderStyle = swatch.borderStyle;
+      sw.style.backgroundColor = swatch.bg;
+      btn.appendChild(sw);
+
+      const info = document.createElement("div");
+      info.className = "revision-info";
+      const titleRow = document.createElement("div");
+      titleRow.className = "revision-title";
+      const lbl = document.createElement("span");
+      lbl.textContent = rev.label || rev.id;
+      titleRow.appendChild(lbl);
+      if(typeof rev.count === "number"){
+        const cnt = document.createElement("span");
+        cnt.className = "revision-count";
+        cnt.textContent = String(rev.count);
+        titleRow.appendChild(cnt);
+      }
+      info.appendChild(titleRow);
+      const metaParts = [];
+      if(rev.timestamp) metaParts.push(rev.timestamp);
+      if(rev.summary) metaParts.push(rev.summary);
+      if(metaParts.length){
+        const metaEl = document.createElement("div");
+        metaEl.className = "revision-meta";
+        metaEl.textContent = metaParts.join(" · ");
+        info.appendChild(metaEl);
+      }
+      btn.appendChild(info);
+
+      btn.onclick = () => {
+        if(selectedRevisionId === rev.id){
+          selectedRevisionId = "";
+        } else {
+          selectedRevisionId = rev.id;
+        }
+        revealIndex = 0;
+        renderRevisions();
+        triggerRevisionReveal();
+      };
+      revisionsList.appendChild(btn);
+    });
+  }
+
+  function triggerRevisionReveal(){
+    if(!revisionsData.length) return;
+    let swatch = REVISION_SWATCHES[0];
+    if(selectedRevisionId){
+      const idx = revisionsData.findIndex(r => r.id === selectedRevisionId);
+      if(idx >= 0) swatch = REVISION_SWATCHES[idx % REVISION_SWATCHES.length];
+    }
+    postToFrame({
+      type: "interplan:revealRevision",
+      revisionId: selectedRevisionId,
+      index: revealIndex,
+      color: swatch.color,
+      borderStyle: swatch.borderStyle
+    });
+    revealIndex++;
+  }
+
+  window.addEventListener("message", event => {
+    if(event.source !== frame.contentWindow) return;
+    const data = event.data;
+    if(!data || typeof data !== "object") return;
+    if(data.type === "interplan:ready"){
+      if(!userToggledAnnotate && data.exploreDefault === true && !sessionEnded){
+        annotate = false;
+        applyAnnotateUI();
+      } else {
+        postToFrame({type: "interplan:setAnnotate", annotate: annotate});
+      }
+      if(pendingScrollRestore){
+        restorePendingScroll();
+        pendingScrollRestore = false;
+      }
+    } else if(data.type === "interplan:config"){
+      if(!userToggledAnnotate && (data.exploreDefault === true || data.annotateDefault === "off") && !sessionEnded){
+        annotate = false;
+        applyAnnotateUI();
+      }
+    } else if(data.type === "interplan:meta"){
+      updateDocumentMeta(data);
+    } else if(data.type === "interplan:scroll"){
+      if(typeof data.scrollX === "number" && Number.isFinite(data.scrollX)) savedScroll.x = data.scrollX;
+      if(typeof data.scrollY === "number" && Number.isFinite(data.scrollY)) savedScroll.y = data.scrollY;
+    } else if(data.type === "interplan:openAnnotation" && data.target){
+      if(sessionEnded || !annotate || modal.classList.contains("open")) return;
+      const cleanTarget = sanitizeStoredTarget(data.target);
+      if(cleanTarget) openAnnotation(cleanTarget);
+    } else if(data.type === "interplan:collectResponse"){
+      const reqId = typeof data.requestId === "string" ? data.requestId : "";
+      const resolver = pendingCollectRequests.get(reqId);
+      if(resolver) resolver(data);
+    } else if(data.type === "interplan:queuePrompt" && data.prompt){
+      if(sessionEnded) return;
+      const p = data.prompt;
+      if(typeof p.tag === "string" && p.tag.trim() && typeof p.prompt === "string" && p.prompt.trim()){
+        // Security: never allow untrusted artifact JS to auto-send or inject arbitrary attachments
+        const sanitized = {
+          tag: p.tag.trim(),
+          prompt: p.prompt.trim()
+        };
+        const qk = typeof p.queueKey === "string" && p.queueKey.trim()
+          ? p.queueKey.trim()
+          : (typeof p.queue_key === "string" && p.queue_key.trim() ? p.queue_key.trim() : "");
+        if(qk){
+          sanitized.queueKey = qk;
+          sanitized.queue_key = qk;
+        }
+        if(typeof p.text === "string" && p.text) sanitized.text = p.text;
+        if(typeof p.selector === "string" && p.selector) sanitized.selector = p.selector;
+        const cleanTarget = sanitizeStoredTarget(p.target);
+        if(cleanTarget) sanitized.target = cleanTarget;
+        if(p.value !== undefined) sanitized.value = p.value;
+        upsertQueuedPrompt(sanitized);
+        statusEl.textContent = "Queued note.";
+      }
+    } else if(data.type === "interplan:revisions"){
+      revisionsData = Array.isArray(data.revisions) ? data.revisions.slice(0, 6) : [];
+      selectedRevisionId = "";
+      revealIndex = 0;
+      revisionsStatus.textContent = "";
+      renderRevisions();
+    } else if(data.type === "interplan:revealAck"){
+      if(data.total > 0){
+        revisionsStatus.textContent = "Showing change " + (data.index + 1) + " of " + data.total;
+      } else {
+        revisionsStatus.textContent = "No matching revision blocks found.";
+      }
+    } else if(data.type === "interplan:toggleAnnotate"){
+      setAnnotate(!annotate, true);
+    }
+  });
+
+  function trapModalTabFocus(event){
+    if(event.key !== "Tab" || !modal.classList.contains("open")) return;
+    const focusables = Array.from(modalBox.querySelectorAll('button:not(:disabled),textarea:not(:disabled),input:not([hidden]):not(:disabled),[tabindex]:not([tabindex="-1"])'))
+      .filter(el => el.offsetParent !== null || el === document.activeElement);
+    if(!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if(event.shiftKey){
+      if(document.activeElement === first || !modalBox.contains(document.activeElement)){
+        event.preventDefault();
+        last.focus();
+      }
+    } else {
+      if(document.activeElement === last || !modalBox.contains(document.activeElement)){
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  annotateBtn.title = "Toggle annotate mode (" + MOD_KEY + "I)";
+  annotateBtn.onclick = () => setAnnotate(!annotate, true);
+  toggleSidebarBtn.onclick = () => applySidebarState(!sidebarCollapsed);
+  revisionsBtn.onclick = () => {
+    const nextHidden = !revisionsPopover.hidden;
+    revisionsPopover.hidden = nextHidden;
+    revisionsBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+  };
+  revealRevisionBtn.onclick = () => triggerRevisionReveal();
+  document.addEventListener("click", event => {
+    if(!revisionsPopover.hidden && !revisionsWrap.contains(event.target)){
+      revisionsPopover.hidden = true;
+      revisionsBtn.setAttribute("aria-expanded", "false");
+    }
+    if(endConfirmPending && event.target !== endOnlyBtn){
+      resetEndConfirm();
+    }
+  });
+  reloadBtn.onclick = () => reloadArtifactFrame({force: true});
+  sendBtn.onclick = () => send(false);
+  endBtn.onclick = () => send(true);
+  endOnlyBtn.onclick = async () => {
+    if(sessionEnded) return;
+    if(hasUnsentContent() && !endConfirmPending){
+      endConfirmPending = true;
+      endOnlyBtn.textContent = "Discard & End?";
+      endOnlyBtn.classList.add("danger-confirm");
+      statusEl.textContent = "Unsent feedback will be discarded. Click \"Discard & End?\" again to confirm, or click Send & End.";
+      endConfirmTimer = setTimeout(resetEndConfirm, 5000);
+      return;
+    }
+    resetEndConfirm();
+    try {
+      const res = await fetch("/api/" + key + "/end", {method: "POST", headers: apiHeaders()});
+      if(res.ok || res.status === 409) markSessionEnded("Session ended.");
+      else statusEl.textContent = "End failed.";
+    } catch {
+      statusEl.textContent = "End failed.";
+    }
+  };
+  document.getElementById("cancelAnnotation").onclick = closeAnnotation;
+  document.getElementById("queueAnnotation").onclick = () => queueCurrentAnnotation();
+
+  prompt.addEventListener("input", saveDraftState);
+  prompt.addEventListener("keydown", event => {
+    if(event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229){
+      event.preventDefault();
+      send(false);
+    }
+  });
+
+  annotationText.addEventListener("input", saveDraftState);
+  annotationText.addEventListener("keydown", event => {
+    if(event.key === "Enter" && !event.isComposing && event.keyCode !== 229){
+      if(event.metaKey || event.ctrlKey){
+        event.preventDefault();
+        if(queueCurrentAnnotation()) send(false);
+      } else if(!event.shiftKey){
+        event.preventDefault();
+        queueCurrentAnnotation();
+      }
+    }
+  });
+
+  composerAttachBtn.onclick = () => { if(!sessionEnded) composerFileInput.click(); };
+  composerFileInput.addEventListener("change", () => {
+    attachFilesToList(composerFileInput.files, composerAttState, statusEl);
+    composerFileInput.value = "";
+  });
+  modalAttachBtn.onclick = () => { if(!sessionEnded) modalFileInput.click(); };
+  modalFileInput.addEventListener("change", () => {
+    attachFilesToList(modalFileInput.files, modalAttState, modalHint);
+    modalFileInput.value = "";
+  });
+  bindImageDropAndPaste(composerBox, composerBox, composerAttState, statusEl);
+  bindImageDropAndPaste(modalBox, modalBox, modalAttState, modalHint);
+
+  modal.addEventListener("click", event => {
+    if(event.target === modal && !hasModalContent()){
+      closeAnnotation();
+    }
+  });
+
+  document.addEventListener("keydown", event => {
+    if((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key || "").toLowerCase() === "i"){
+      event.preventDefault();
+      setAnnotate(!annotate, true);
+      return;
+    }
+    if(event.key === "Tab" && modal.classList.contains("open")){
+      trapModalTabFocus(event);
+      return;
+    }
+    if(event.key === "Escape"){
+      if(endConfirmPending){
+        resetEndConfirm();
+        return;
+      }
+      if(!revisionsPopover.hidden){
+        revisionsPopover.hidden = true;
+        revisionsBtn.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if(modal.classList.contains("open")){
+        if(!hasModalContent()){
+          closeAnnotation();
+        } else {
+          modalHint.textContent = "Draft preserved — clear text/images or click Cancel to discard.";
+        }
+      }
+    }
+  }, true);
+
+  restoreSidebarState();
+  restoreDraftState();
+  renderAttachmentStrip(composerAttState);
+  renderAttachmentStrip(modalAttState);
+  applyAnnotateUI();
+  renderChips();
+  renderChat(false);
+  if(initialSessionEnded){
+    markSessionEnded("Session ended.");
+  } else {
+    connectSSE();
+    fetchChat();
+  }
+})();

@@ -38,6 +38,11 @@
       color: #cbd5e1;
     }
 
+    header a {
+      color: #7dd3fc;
+      text-decoration: underline;
+    }
+
     main {
       display: grid;
       grid-template-columns: minmax(0, 1.35fr) minmax(300px, .75fr);
@@ -196,6 +201,48 @@
       border-color: #0f172a;
     }
 
+    .banner-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 14px;
+    }
+
+    th,
+    td {
+      border: 1px solid #cbd5e1;
+      padding: 8px 10px;
+      text-align: left;
+    }
+
+    thead th {
+      background: #f1f5f9;
+      font-weight: 700;
+    }
+
+    tbody th {
+      background: #f8fafc;
+      font-weight: 600;
+    }
+
+    .links-row {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+
+    .links-row a {
+      color: #1d4ed8;
+      font-weight: 600;
+    }
+
     button,
     input,
     select,
@@ -210,6 +257,11 @@
       background: #2563eb;
       color: white;
       font-weight: 800;
+      cursor: pointer;
+    }
+
+    button.approve-action {
+      background: #059669;
     }
 
     label {
@@ -239,9 +291,9 @@
   </style>
 </head>
 <body>
-  <header data-review-id="hover-test-hero">
+  <header data-review-id="hover-test-hero" data-interplan-revision="rev-1">
     <h1>Annotation hover outline test</h1>
-    <p>Select Annotate in Interplan, then move across the cards, nested divs, rows, form controls, and scroll container. The red outline should follow the same element that a click will annotate.</p>
+    <p>Select Annotate in Interplan, then move across the cards, nested divs, table cells, rows, form controls, and scroll container. The red outline should follow the same element that a click will annotate. Cmd/Ctrl+click <a href="https://example.com/interplan-guide" target="_blank" rel="noopener noreferrer">this documentation link</a> to open it in a new tab.</p>
   </header>
 
   <main>
@@ -267,6 +319,41 @@
         </div>
       </div>
 
+      <div class="panel" data-review-id="service-metrics-table" data-interplan-revision="rev-2">
+        <h2>Service metrics table</h2>
+        <p>Click any body cell to verify automatic row and column header attribution.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>P95 Latency</th>
+              <th>Error Rate</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Auth API</th>
+              <td>12 ms</td>
+              <td>0.01%</td>
+              <td>Healthy</td>
+            </tr>
+            <tr>
+              <th scope="row">Billing Worker</th>
+              <td>48 ms</td>
+              <td>0.12%</td>
+              <td>Degraded</td>
+            </tr>
+            <tr>
+              <th scope="row">Search Indexer</th>
+              <td>21 ms</td>
+              <td>0.00%</td>
+              <td>Healthy</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
       <div class="panel" data-review-id="nested-profile-panel">
         <h2>Nested profile panel</h2>
         <div class="nested" data-testid="nested-person-container">
@@ -277,9 +364,13 @@
             <button data-testid="nested-action-button">Action button</button>
           </div>
         </div>
+        <div class="links-row">
+          <a href="https://example.com/design-spec" target="_blank" rel="noopener noreferrer">Design specification</a>
+          <a href="https://example.com/runbook" target="_blank" rel="noopener noreferrer">Operational runbook</a>
+        </div>
       </div>
 
-      <div class="panel" data-review-id="tile-matrix">
+      <div class="panel" data-review-id="tile-matrix" data-interplan-revision="rev-2">
         <h2>Color tile matrix</h2>
         <div class="tile-grid">
           <div class="tile" data-testid="orange-tile"><strong>Orange tile</strong><p>Small repeated div.</p></div>
@@ -289,12 +380,22 @@
         </div>
       </div>
 
-      <div class="banner" data-review-id="wide-banner">
+      <div class="banner" data-review-id="wide-banner" data-interplan-revision="rev-1">
         <div>
           <strong>Wide banner target</strong>
-          <p>Use this to confirm the outline handles large horizontal containers.</p>
+          <p>Use this to confirm the outline handles large horizontal containers and structured actions.</p>
         </div>
-        <button data-testid="banner-button">Banner CTA</button>
+        <div class="banner-actions">
+          <button
+            type="button"
+            class="approve-action"
+            data-interplan-action="approve-layout"
+            data-interplan-label="Approve layout"
+            data-interplan-prompt="Layout looks good — approved for next iteration."
+            data-interplan-queue-key="decision:layout"
+          >Approve layout</button>
+          <button data-testid="banner-button">Banner CTA</button>
+        </div>
       </div>
     </section>
 
@@ -326,5 +427,22 @@
       </div>
     </aside>
   </main>
+
+  <script type="application/json" data-interplan-revisions>
+  [
+    {
+      "id": "rev-1",
+      "label": "v1 · Initial layout",
+      "timestamp": "10:00",
+      "summary": "Hero header and banner layout"
+    },
+    {
+      "id": "rev-2",
+      "label": "v2 · Table & tiles",
+      "timestamp": "10:15",
+      "summary": "Added service metrics table and color tile matrix"
+    }
+  ]
+  </script>
 </body>
 </html>
