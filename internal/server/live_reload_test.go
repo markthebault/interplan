@@ -17,24 +17,47 @@ func TestFileWatcherDetectsChanges(t *testing.T) {
 	watcher := NewFileWatcher(false)
 	defer watcher.Stop()
 
-	// Start watching
 	changeChan := watcher.Watch(file)
 	defer watcher.Unwatch(file, changeChan)
 
-	// Wait a bit to ensure initial mod time is recorded
 	time.Sleep(100 * time.Millisecond)
 
-	// Modify the file
 	if err := os.WriteFile(file, []byte("<!doctype html><h1>v2</h1>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// Should receive notification within reasonable time
 	select {
 	case <-changeChan:
-		// Success
 	case <-time.After(2 * time.Second):
 		t.Fatal("Did not receive change notification within 2 seconds")
+	}
+}
+
+func TestFileWatcherDetectsBackwardModTimeChange(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "backtime.html")
+	if err := os.WriteFile(file, []byte("<!doctype html><h1>v1</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	watcher := NewFileWatcher(false)
+	defer watcher.Stop()
+
+	changeChan := watcher.Watch(file)
+	defer watcher.Unwatch(file, changeChan)
+
+	time.Sleep(100 * time.Millisecond)
+
+	// Set modTime to an earlier timestamp with the exact same byte length (e.g., git checkout / restore).
+	older := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(file, older, older); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-changeChan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Did not detect backward modTime change within 2 seconds")
 	}
 }
 

@@ -3,8 +3,11 @@ package session
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/markthebault/interplan/internal/protocol"
 )
@@ -12,9 +15,14 @@ import (
 func TestStoreOpenPollAndUserEndedGate(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
 	file := "/tmp/doc.html"
-	if _, err := store.Open(file, URLFor(Key(file), 37917), false); err != nil {
+	sess, err := store.Open(file, URLFor(Key(file), 37917), false)
+	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	if len(sess.BrowserToken) != 32 {
+		t.Fatalf("BrowserToken length = %d, want 32", len(sess.BrowserToken))
+	}
+	firstTok := sess.BrowserToken
 	if _, err := store.AddPrompts(Key(file), PromptPost{
 		Prompts:     []protocol.Prompt{{Tag: "message", Prompt: "Change the title."}},
 		DOMSnapshot: "h1 Draft",
@@ -42,8 +50,12 @@ func TestStoreOpenPollAndUserEndedGate(t *testing.T) {
 	if _, err := store.Open(file, URLFor(Key(file), 37917), false); err == nil {
 		t.Fatal("Open without --reopen succeeded after user-ended session")
 	}
-	if _, err := store.Open(file, URLFor(Key(file), 37917), true); err != nil {
+	reopened, err := store.Open(file, URLFor(Key(file), 37917), true)
+	if err != nil {
 		t.Fatalf("Open with --reopen: %v", err)
+	}
+	if reopened.BrowserToken != firstTok {
+		t.Fatalf("reopened BrowserToken changed: got %q, want %q", reopened.BrowserToken, firstTok)
 	}
 }
 
@@ -229,6 +241,98 @@ func TestAddPromptsRejectsEndedSession(t *testing.T) {
 		Prompts: []protocol.Prompt{{Tag: "message", Prompt: "Back again"}},
 	}); err != nil {
 		t.Fatalf("AddPrompts after reopen: %v", err)
+	}
+}
+
+func TestStoreCapsAndEndedLayoutWarnings(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	file := "/tmp/caps.html"
+	key := Key(file)
+	if _, err := store.Open(file, URLFor(key, 37917), false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// DOMSnapshot truncated to 16 KB
+	hugeSnapshot := strings.Repeat("a", 20*1024)
+	sess, err := store.AddPrompts(key, PromptPost{
+		Prompts:     []protocol.Prompt{{Tag: "message", Prompt: "hello"}},
+		DOMSnapshot: hugeSnapshot,
+	})
+	if err != nil {
+		t.Fatalf("AddPrompts: %v", err)
+	}
+	if len(sess.DOMSnapshot) != maxDOMSnapshotBytes {
+		t.Fatalf("DOMSnapshot len = %d, want %d", len(sess.DOMSnapshot), maxDOMSnapshotBytes)
+	}
+
+	// LayoutWarnings capped to 100
+	warnings := make([]protocol.LayoutWarning, 130)
+	for i := range warnings {
+		warnings[i] = protocol.LayoutWarning{Key: fmt.Sprintf("w-%d", i), Message: "overflow"}
+	}
+	sess, err = store.AddLayoutWarnings(key, LayoutWarningPost{Warnings: warnings})
+	if err != nil {
+		t.Fatalf("AddLayoutWarnings: %v", err)
+	}
+	if len(sess.LayoutWarnings) != maxLayoutWarnings {
+		t.Fatalf("LayoutWarnings len = %d, want %d", len(sess.LayoutWarnings), maxLayoutWarnings)
+	}
+	if sess.LayoutWarnings[0].Key != "w-30" || sess.LayoutWarnings[99].Key != "w-129" {
+		t.Fatalf("LayoutWarnings window = [%q .. %q]", sess.LayoutWarnings[0].Key, sess.LayoutWarnings[99].Key)
+	}
+
+	// AddLayoutWarnings rejected on ended session
+	if _, err := store.End(file, "user"); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	_, err = store.AddLayoutWarnings(key, LayoutWarningPost{
+		Warnings: []protocol.LayoutWarning{{Key: "late", Message: "too late"}},
+	})
+	var endedErr SessionEndedError
+	if !errors.As(err, &endedErr) {
+		t.Fatalf("expected SessionEndedError on ended layout warnings, got %v", err)
+	}
+}
+
+func TestStoreCorruptStateQuarantineAndExternalReload(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(statePath, []byte("{this is corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewStore(statePath)
+	st, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load on corrupt state.json returned error: %v", err)
+	}
+	if len(st.Sessions) != 0 {
+		t.Fatalf("expected empty sessions after quarantine, got %+v", st.Sessions)
+	}
+
+	// Verify corrupt file was quarantined to state.json.corrupt.*
+	matches, err := filepath.Glob(statePath + ".corrupt.*")
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected 1 quarantined corrupt file, got %v (err=%v)", matches, err)
+	}
+
+	// Opening a new session writes a clean state.json
+	if _, err := store.Open("/tmp/clean.html", URLFor(Key("/tmp/clean.html"), 37917), false); err != nil {
+		t.Fatalf("Open after quarantine: %v", err)
+	}
+
+	// External edit to state.json invalidates cache
+	otherStore := NewStore(statePath)
+	time.Sleep(15 * time.Millisecond)
+	if _, err := otherStore.Open("/tmp/external.html", URLFor(Key("/tmp/external.html"), 37917), false); err != nil {
+		t.Fatalf("external Open: %v", err)
+	}
+	got, err := store.GetByKey(Key("/tmp/external.html"))
+	if err != nil {
+		t.Fatalf("store did not detect external state.json update: %v", err)
+	}
+	if got.File != "/tmp/external.html" {
+		t.Fatalf("got.File = %q", got.File)
 	}
 }
 
