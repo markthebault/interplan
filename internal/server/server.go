@@ -4,31 +4,293 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/markthebault/interplan/internal/protocol"
 	"github.com/markthebault/interplan/internal/session"
 )
 
+type serverConfig struct {
+	port     int
+	token    string
+	shutdown func()
+	hub      *sessionHub
+}
+
+type pollListener struct {
+	id       uint64
+	waiting  bool
+	wake     chan struct{}
+	replaced chan struct{}
+}
+
+type sessionHub struct {
+	mu           sync.Mutex
+	nextID       uint64
+	activePolls  map[string]*pollListener
+	working      map[string]bool
+	sseClients   map[string]map[chan []byte]struct{}
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
+}
+
+var errListenerActive = errors.New("listener already active")
+
+func newSessionHub() *sessionHub {
+	return &sessionHub{
+		activePolls: make(map[string]*pollListener),
+		working:     make(map[string]bool),
+		sseClients:  make(map[string]map[chan []byte]struct{}),
+		shutdownCh:  make(chan struct{}),
+	}
+}
+
+func (h *sessionHub) closeShutdown() {
+	h.shutdownOnce.Do(func() {
+		close(h.shutdownCh)
+	})
+}
+
+func (h *sessionHub) acquirePoll(key string, takeover bool) (*pollListener, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	replacedWaiting := false
+	if existing := h.activePolls[key]; existing != nil {
+		if !takeover {
+			return nil, false, errListenerActive
+		}
+		replacedWaiting = existing.waiting
+		close(existing.replaced)
+	}
+	h.nextID++
+	l := &pollListener{
+		id:       h.nextID,
+		wake:     make(chan struct{}, 1),
+		replaced: make(chan struct{}),
+	}
+	h.activePolls[key] = l
+	return l, replacedWaiting, nil
+}
+
+func (h *sessionHub) markPollWaiting(key string, l *pollListener) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.activePolls[key] != l || l.waiting {
+		return false
+	}
+	l.waiting = true
+	return true
+}
+
+func (h *sessionHub) releasePoll(key string, l *pollListener) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.activePolls[key] != l {
+		return false
+	}
+	wasWaiting := l.waiting
+	delete(h.activePolls, key)
+	return wasWaiting
+}
+
+func (h *sessionHub) completePoll(key string, l *pollListener, deliveredPrompts, sessionEnded bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	wasWaiting := l.waiting
+	if h.activePolls[key] == l {
+		delete(h.activePolls, key)
+	}
+	if sessionEnded {
+		delete(h.working, key)
+	} else if deliveredPrompts {
+		h.working[key] = true
+	}
+	return wasWaiting
+}
+
+func (h *sessionHub) notifyPoll(key string) {
+	h.mu.Lock()
+	l := h.activePolls[key]
+	h.mu.Unlock()
+	if l == nil {
+		return
+	}
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *sessionHub) setWorking(key string, working bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prev := h.working[key]
+	if working {
+		h.working[key] = true
+	} else {
+		delete(h.working, key)
+	}
+	return prev != working
+}
+
+func (h *sessionHub) presence(key string, sessionEnded bool) string {
+	if sessionEnded {
+		return "idle"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if l := h.activePolls[key]; l != nil && l.waiting {
+		return "listening"
+	}
+	if h.working[key] {
+		return "working"
+	}
+	return "idle"
+}
+
+func (h *sessionHub) subscribeSSE(key string) chan []byte {
+	ch := make(chan []byte, 16)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sseClients[key] == nil {
+		h.sseClients[key] = make(map[chan []byte]struct{})
+	}
+	h.sseClients[key][ch] = struct{}{}
+	return ch
+}
+
+func (h *sessionHub) unsubscribeSSE(key string, ch chan []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if clients := h.sseClients[key]; clients != nil {
+		delete(clients, ch)
+		if len(clients) == 0 {
+			delete(h.sseClients, key)
+		}
+	}
+}
+
+func (h *sessionHub) activeSSECount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	total := 0
+	for _, clients := range h.sseClients {
+		total += len(clients)
+	}
+	return total
+}
+
+func (h *sessionHub) activePollCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.activePolls)
+}
+
+func (h *sessionHub) broadcastState(store *session.Store, key string) {
+	if store == nil || key == "" {
+		return
+	}
+	sess, err := store.GetByKey(key)
+	if err != nil {
+		return
+	}
+	payload, err := json.Marshal(buildChatResponse(sess, h.presence(key, sess.Status == "ended")))
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	clients := h.sseClients[key]
+	for ch := range clients {
+		select {
+		case ch <- payload:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- payload:
+			default:
+			}
+		}
+	}
+	h.mu.Unlock()
+}
+
 func Serve(addr string, store *session.Store) error {
+	idleTimeout, idleEnabled, err := ParseIdleTimeout(os.Getenv("INTERPLAN_IDLE_TIMEOUT"))
+	if err != nil {
+		return err
+	}
+	token, err := generateServerToken()
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
+	port := listenerPort(ln, addr)
+	startedAt := time.Now().UTC()
+	metaPath := serverMetadataPath(store)
+	if metaPath != "" {
+		binary, _ := os.Executable()
+		meta := protocol.ServerMetadata{
+			PID:       os.Getpid(),
+			Port:      port,
+			Token:     token,
+			StartedAt: startedAt,
+			Binary:    binary,
+		}
+		if err := writeServerMetadata(metaPath, meta); err != nil {
+			return err
+		}
+		defer removeServerMetadata(metaPath, token)
+	}
+
 	debugMode := os.Getenv("INTERPLAN_DEBUG") == "1"
 	watcher := NewFileWatcher(debugMode)
 	defer watcher.Stop()
+
+	hub := newSessionHub()
 	srv := &http.Server{Addr: addr}
-	srv.Handler = HandlerWithShutdown(store, watcher, func() {
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = srv.Shutdown(ctx)
-		}()
+	var shutdownOnce sync.Once
+	triggerShutdown := func() {
+		shutdownOnce.Do(func() {
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				hub.closeShutdown()
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if err := srv.Shutdown(ctx); err != nil {
+					_ = srv.Close()
+				}
+			}()
+		})
+	}
+	srv.Handler = newHandler(store, watcher, serverConfig{
+		port:     port,
+		token:    token,
+		shutdown: triggerShutdown,
+		hub:      hub,
 	})
-	err := srv.ListenAndServe()
+
+	stopIdle := make(chan struct{})
+	defer close(stopIdle)
+	if idleEnabled {
+		startIdleMonitor(idleTimeout, startedAt, store, hub, stopIdle, triggerShutdown)
+	}
+
+	err = srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -40,11 +302,56 @@ func Handler(store *session.Store, watcher *FileWatcher) http.Handler {
 }
 
 func HandlerWithShutdown(store *session.Store, watcher *FileWatcher, shutdown func()) http.Handler {
+	return newHandler(store, watcher, serverConfig{
+		shutdown: shutdown,
+		hub:      newSessionHub(),
+	})
+}
+
+func newHandler(store *session.Store, watcher *FileWatcher, cfg serverConfig) http.Handler {
+	hub := cfg.hub
+	if hub == nil {
+		hub = newSessionHub()
+	}
+	if watcher != nil && store != nil {
+		watcher.SetOnChange(func(path string) {
+			changed, err := store.MarkWorking(path)
+			if err == nil && changed {
+				hub.broadcastState(store, session.Key(path))
+			}
+		})
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"name":"interplan","protocol_version":2}`))
+		port := cfg.port
+		if port == 0 {
+			port = explicitRequestPort(r)
+		}
+		writeJSON(w, http.StatusOK, protocol.HealthResponse{
+			OK:              true,
+			Name:            "interplan",
+			ProtocolVersion: 3,
+			PID:             os.Getpid(),
+			Port:            port,
+		})
 	})
+	mux.HandleFunc("/shutdown", csrfGuard(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !validServerToken(cfg.token, r.Header.Get(serverTokenHeader)) {
+			writeJSON(w, http.StatusForbidden, protocol.ErrorResponse{
+				Error:   "forbidden",
+				Code:    "INVALID_TOKEN",
+				Message: "Missing or invalid X-Interplan-Token header.",
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		shutdownServer(cfg.shutdown)
+	}))
 	mux.HandleFunc("/session/", func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.URL.Path, "/session/")
 		if key == "" || strings.Contains(key, "/") {
@@ -63,51 +370,55 @@ func HandlerWithShutdown(store *session.Store, watcher *FileWatcher, shutdown fu
 		writeChrome(w, sess)
 	})
 	mux.HandleFunc("/sse/", func(w http.ResponseWriter, r *http.Request) {
-		handleSSE(w, r, store, watcher)
+		handleSSE(w, r, store, watcher, hub)
 	})
 	mux.HandleFunc("/artifact/", func(w http.ResponseWriter, r *http.Request) {
 		serveArtifact(w, r, store)
 	})
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/", csrfGuard(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/sessions" && r.Method == http.MethodGet {
 			handleListSessions(w, r, store)
 			return
 		}
 		if r.URL.Path == "/api/sessions" && r.Method == http.MethodPost {
-			handleOpen(w, r, store)
+			handleOpen(w, r, store, watcher, hub)
 			return
 		}
 		if r.URL.Path == "/api/poll" && r.Method == http.MethodGet {
-			handlePoll(w, r, store)
+			handlePoll(w, r, store, watcher, hub)
 			return
 		}
 		if r.URL.Path == "/api/end" && r.Method == http.MethodPost {
-			handleEnd(w, r, store, shutdown)
+			handleEnd(w, r, store, watcher, hub, cfg.shutdown)
 			return
 		}
 		if r.URL.Path == "/api/agent-reply" && r.Method == http.MethodPost {
-			handleAgentReply(w, r, store)
+			handleAgentReply(w, r, store, hub)
+			return
+		}
+		if key, ok := keyedAction(r.URL.Path, "chat"); ok && r.Method == http.MethodGet {
+			handleChat(w, r, store, hub, key)
 			return
 		}
 		key, ok := promptKey(r.URL.Path)
 		if ok && r.Method == http.MethodPost {
-			handlePrompts(w, r, store, key, shutdown)
+			handlePrompts(w, r, store, watcher, hub, key, cfg.shutdown)
 			return
 		}
 		if key, ok := keyedAction(r.URL.Path, "layout-warnings"); ok && r.Method == http.MethodPost {
-			handleLayoutWarnings(w, r, store, key)
+			handleLayoutWarnings(w, r, store, hub, key)
 			return
 		}
 		if key, ok := keyedAction(r.URL.Path, "end"); ok && r.Method == http.MethodPost {
-			handleKeyEnd(w, r, store, key, shutdown)
+			handleKeyEnd(w, r, store, watcher, hub, key, cfg.shutdown)
 			return
 		}
 		http.NotFound(w, r)
-	})
+	}))
 	return mux
 }
 
-func handleSSE(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher) {
+func handleSSE(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub) {
 	key := strings.TrimPrefix(r.URL.Path, "/sse/")
 	if key == "" || strings.Contains(key, "/") {
 		http.NotFound(w, r)
@@ -115,6 +426,10 @@ func handleSSE(w http.ResponseWriter, r *http.Request, store *session.Store, wat
 	}
 
 	sess, err := store.GetByKey(key)
+	if errors.Is(err, os.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -131,19 +446,35 @@ func handleSSE(w http.ResponseWriter, r *http.Request, store *session.Store, wat
 		return
 	}
 
-	// Send initial connection event
+	stateChan := hub.subscribeSSE(key)
+	defer hub.unsubscribeSSE(key, stateChan)
+
+	// Send initial connection event and current session state.
 	_, _ = w.Write([]byte("event: connected\ndata: {}\n\n"))
+	if initialState, err := json.Marshal(buildChatResponse(sess, hub.presence(key, sess.Status == "ended"))); err == nil {
+		_, _ = w.Write([]byte("event: state\ndata: "))
+		_, _ = w.Write(initialState)
+		_, _ = w.Write([]byte("\n\n"))
+	}
 	flusher.Flush()
 
-	// Watch for file changes
-	changeChan := watcher.Watch(sess.File)
-	defer watcher.Unwatch(sess.File, changeChan)
+	var changeChan <-chan struct{}
+	if watcher != nil {
+		changeChan = watcher.Watch(sess.File)
+		defer watcher.Unwatch(sess.File, changeChan)
+	}
 
-	// Send reload events when file changes
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-hub.shutdownCh:
+			return
+		case payload := <-stateChan:
+			_, _ = w.Write([]byte("event: state\ndata: "))
+			_, _ = w.Write(payload)
+			_, _ = w.Write([]byte("\n\n"))
+			flusher.Flush()
 		case <-changeChan:
 			_, _ = w.Write([]byte("event: reload\ndata: {}\n\n"))
 			flusher.Flush()
@@ -164,7 +495,7 @@ func handleListSessions(w http.ResponseWriter, r *http.Request, store *session.S
 	writeJSON(w, http.StatusOK, out)
 }
 
-func handleOpen(w http.ResponseWriter, r *http.Request, store *session.Store) {
+func handleOpen(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub) {
 	var req protocol.SessionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -197,13 +528,18 @@ func handleOpen(w http.ResponseWriter, r *http.Request, store *session.Store) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	hub.setWorking(key, false)
+	if watcher != nil {
+		watcher.Track(sess.File)
+	}
+	hub.broadcastState(store, key)
 	writeJSON(w, http.StatusOK, protocol.SessionResponse{
 		Session:  protocol.SessionInfo{File: sess.File, URL: sess.URL, Status: "opened"},
 		NextStep: "Run `interplan poll " + sess.File + "`.",
 	})
 }
 
-func handlePoll(w http.ResponseWriter, r *http.Request, store *session.Store) {
+func handlePoll(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub) {
 	rawFile := r.URL.Query().Get("file")
 	if rawFile == "" {
 		http.Error(w, "file is required", http.StatusBadRequest)
@@ -214,9 +550,59 @@ func handlePoll(w http.ResponseWriter, r *http.Request, store *session.Store) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	key := session.Key(file)
+	sess, err := store.GetByKey(key)
+	if errors.Is(err, os.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if watcher != nil && sess.Status != "ended" {
+		watcher.Track(file)
+	}
+
+	takeover := parseBoolQuery(r.URL.Query().Get("takeover"))
+	listener, replacedWaiting, err := hub.acquirePoll(key, takeover)
+	if errors.Is(err, errListenerActive) {
+		writeJSON(w, http.StatusConflict, protocol.ErrorResponse{
+			Error:   "listener_active",
+			Code:    "LISTENER_ACTIVE",
+			Message: "Another poll listener is already active. Pass --takeover to replace it.",
+		})
+		return
+	}
+
+	completed := false
+	finishWaiting := func() {
+		if completed {
+			return
+		}
+		completed = true
+		if hub.releasePoll(key, listener) || replacedWaiting {
+			hub.broadcastState(store, key)
+		}
+	}
+	defer finishWaiting()
+
 	timeout := parseTimeout(r.URL.Query().Get("timeoutMs"))
 	deadline := time.Now().Add(timeout)
+
 	for {
+		select {
+		case <-listener.replaced:
+			completed = true
+			writeJSON(w, http.StatusConflict, protocol.ErrorResponse{
+				Error:   "listener_replaced",
+				Code:    "LISTENER_REPLACED",
+				Message: "Poll listener was replaced by another caller.",
+			})
+			return
+		default:
+		}
+
 		out, err := store.Poll(file)
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
@@ -226,19 +612,98 @@ func handlePoll(w http.ResponseWriter, r *http.Request, store *session.Store) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if out.Session.Status != "waiting" || timeout == 0 || time.Now().After(deadline) {
+		if out.Session.Status != "waiting" {
+			deliveredPrompts := len(out.Prompts) > 0
+			completed = true
+			wasWaiting := hub.completePoll(key, listener, deliveredPrompts, out.Session.SessionEnded)
+			if deliveredPrompts || out.Session.SessionEnded || wasWaiting || replacedWaiting {
+				hub.broadcastState(store, key)
+			}
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
-		select {
-		case <-r.Context().Done():
+		if timeout == 0 || !time.Now().Before(deadline) {
+			finishWaiting()
+			writeJSON(w, http.StatusOK, out)
 			return
-		case <-time.After(100 * time.Millisecond):
+		}
+
+		if hub.markPollWaiting(key, listener) {
+			hub.broadcastState(store, key)
+		}
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			finishWaiting()
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-listener.replaced:
+			timer.Stop()
+			completed = true
+			writeJSON(w, http.StatusConflict, protocol.ErrorResponse{
+				Error:   "listener_replaced",
+				Code:    "LISTENER_REPLACED",
+				Message: "Poll listener was replaced by another caller.",
+			})
+			return
+		case <-r.Context().Done():
+			timer.Stop()
+			return
+		case <-hub.shutdownCh:
+			timer.Stop()
+			return
+		case <-timer.C:
+			finishWaiting()
+			writeJSON(w, http.StatusOK, out)
+			return
+		case <-listener.wake:
+			timer.Stop()
 		}
 	}
 }
 
-func handleEnd(w http.ResponseWriter, r *http.Request, store *session.Store, shutdown func()) {
+func handleChat(w http.ResponseWriter, r *http.Request, store *session.Store, hub *sessionHub, key string) {
+	sess, err := store.GetByKey(key)
+	if errors.Is(err, os.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, buildChatResponse(sess, hub.presence(key, sess.Status == "ended")))
+}
+
+func buildChatResponse(sess *session.Session, presence string) protocol.ChatResponse {
+	entries := make([]protocol.ChatEntry, 0, len(sess.Chat))
+	for _, msg := range sess.Chat {
+		entries = append(entries, protocol.ChatEntry{
+			ID:        msg.ID,
+			Role:      msg.Role,
+			Tag:       msg.Tag,
+			Message:   msg.Message,
+			Text:      msg.Text,
+			Selector:  msg.Selector,
+			Target:    msg.Target,
+			CreatedAt: msg.At,
+			SeenAt:    msg.SeenAt,
+			WorkingAt: msg.WorkingAt,
+			DoneAt:    msg.DoneAt,
+		})
+	}
+	return protocol.ChatResponse{
+		Chat:         entries,
+		Presence:     presence,
+		SessionEnded: sess.Status == "ended",
+		EndedBy:      sess.EndedBy,
+	}
+}
+
+func handleEnd(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub, shutdown func()) {
 	var req struct {
 		File    string `json:"file"`
 		EndedBy string `json:"ended_by"`
@@ -261,18 +726,29 @@ func handleEnd(w http.ResponseWriter, r *http.Request, store *session.Store, shu
 		endedBy = "agent"
 	}
 	sess, err := store.End(file, endedBy)
+	if errors.Is(err, os.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	key := session.Key(file)
+	hub.setWorking(key, false)
+	if watcher != nil {
+		watcher.Untrack(sess.File)
+	}
+	hub.notifyPoll(key)
+	hub.broadcastState(store, key)
 	writeJSON(w, http.StatusOK, protocol.SessionResponse{
 		Session:  protocol.SessionInfo{File: sess.File, URL: sess.URL, Status: sess.Status},
 		NextStep: "Session ended by " + endedBy + ".",
 	})
-	shutdownServer(shutdown)
+	maybeShutdown(store, shutdown)
 }
 
-func handleAgentReply(w http.ResponseWriter, r *http.Request, store *session.Store) {
+func handleAgentReply(w http.ResponseWriter, r *http.Request, store *session.Store, hub *sessionHub) {
 	var req struct {
 		File    string `json:"file"`
 		Message string `json:"message"`
@@ -291,13 +767,20 @@ func handleAgentReply(w http.ResponseWriter, r *http.Request, store *session.Sto
 		return
 	}
 	if err := store.AppendAgentReply(file, req.Message); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	key := session.Key(file)
+	hub.setWorking(key, false)
+	hub.broadcastState(store, key)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func handlePrompts(w http.ResponseWriter, r *http.Request, store *session.Store, key string, shutdown func()) {
+func handlePrompts(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub, key string, shutdown func()) {
 	var post session.PromptPost
 	if err := json.NewDecoder(r.Body).Decode(&post); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -308,35 +791,61 @@ func handlePrompts(w http.ResponseWriter, r *http.Request, store *session.Store,
 		http.NotFound(w, r)
 		return
 	}
+	var endedErr session.SessionEndedError
+	if errors.As(err, &endedErr) {
+		writeJSON(w, http.StatusConflict, protocol.ErrorResponse{
+			Error:   "session_ended",
+			Code:    "SESSION_ENDED",
+			Message: "Session has already ended.",
+		})
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if sess.Status == "ended" {
+		hub.setWorking(key, false)
+		if watcher != nil {
+			watcher.Untrack(sess.File)
+		}
+	}
+	hub.notifyPoll(key)
+	hub.broadcastState(store, key)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"pending_prompts": sess.PendingPrompts,
 		"session_ended":   sess.Status == "ended",
 	})
 	if sess.Status == "ended" {
-		shutdownServer(shutdown)
+		maybeShutdown(store, shutdown)
 	}
 }
 
-func handleLayoutWarnings(w http.ResponseWriter, r *http.Request, store *session.Store, key string) {
+func handleLayoutWarnings(w http.ResponseWriter, r *http.Request, store *session.Store, hub *sessionHub, key string) {
 	var post session.LayoutWarningPost
 	if err := json.NewDecoder(r.Body).Decode(&post); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if _, err := store.AddLayoutWarnings(key, post); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	hub.notifyPoll(key)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func handleKeyEnd(w http.ResponseWriter, r *http.Request, store *session.Store, key string, shutdown func()) {
+func handleKeyEnd(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub, key string, shutdown func()) {
 	sess, err := store.GetByKey(key)
+	if errors.Is(err, os.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -345,8 +854,14 @@ func handleKeyEnd(w http.ResponseWriter, r *http.Request, store *session.Store, 
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	hub.setWorking(key, false)
+	if watcher != nil {
+		watcher.Untrack(sess.File)
+	}
+	hub.notifyPoll(key)
+	hub.broadcastState(store, key)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	shutdownServer(shutdown)
+	maybeShutdown(store, shutdown)
 }
 
 func shutdownServer(shutdown func()) {
@@ -432,14 +947,25 @@ func parseTimeout(raw string) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+func parseBoolQuery(raw string) bool {
+	return strings.EqualFold(raw, "true") || raw == "1"
+}
+
 func requestPort(r *http.Request) int {
+	if p := explicitRequestPort(r); p > 0 {
+		return p
+	}
+	return 37917
+}
+
+func explicitRequestPort(r *http.Request) int {
 	_, port, ok := strings.Cut(r.Host, ":")
 	if !ok {
-		return 37917
+		return 0
 	}
 	p, err := strconv.Atoi(port)
-	if err != nil {
-		return 37917
+	if err != nil || p <= 0 {
+		return 0
 	}
 	return p
 }

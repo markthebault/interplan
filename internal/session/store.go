@@ -1,8 +1,11 @@
 package session
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,6 +13,8 @@ import (
 
 	"github.com/markthebault/interplan/internal/protocol"
 )
+
+const maxChatEntries = 200
 
 type Store struct {
 	path string
@@ -24,14 +29,44 @@ func (e UserEndedError) Error() string {
 	return "session was ended by user; pass --reopen to open it again"
 }
 
+type SessionEndedError struct {
+	Session *Session
+}
+
+func (e SessionEndedError) Error() string {
+	return "session has already ended"
+}
+
 func NewStore(path string) *Store {
 	return &Store{path: path}
+}
+
+func (s *Store) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
 }
 
 func (s *Store) Load() (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.loadLocked()
+}
+
+func (s *Store) HasOpenSessions() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, err := s.loadLocked()
+	if err != nil {
+		return false, err
+	}
+	for _, sess := range state.Sessions {
+		if sess != nil && sess.Status != "ended" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Store) Open(file, url string, reopen bool) (*Session, error) {
@@ -71,14 +106,31 @@ func (s *Store) AddPrompts(key string, post PromptPost) (*Session, error) {
 	if sess == nil {
 		return nil, os.ErrNotExist
 	}
+	if sess.Status == "ended" {
+		return nil, SessionEndedError{Session: sess}
+	}
+	now := time.Now().UTC()
 	sess.Prompts = append(sess.Prompts, post.Prompts...)
 	sess.PendingPrompts = len(sess.Prompts)
 	sess.DOMSnapshot = post.DOMSnapshot
+	for _, p := range post.Prompts {
+		sess.Chat = append(sess.Chat, ChatMessage{
+			ID:       newChatMessageID(),
+			Role:     "user",
+			Tag:      p.Tag,
+			Message:  p.Prompt,
+			Text:     p.Text,
+			Selector: p.Selector,
+			Target:   p.Target,
+			At:       now,
+		})
+	}
+	sess.Chat = trimChat(sess.Chat)
 	if post.EndSession {
 		sess.Status = "ended"
 		sess.EndedBy = "user"
 	}
-	sess.UpdatedAt = time.Now().UTC()
+	sess.UpdatedAt = now
 	return sess, s.saveLocked(state)
 }
 
@@ -137,11 +189,58 @@ func (s *Store) Poll(file string) (protocol.PollResponse, error) {
 		Layout:      append([]protocol.LayoutWarning(nil), sess.LayoutWarnings...),
 		NextStep:    next,
 	}
+	hadPrompts := len(sess.Prompts) > 0
+	hadChanges := hadPrompts || len(sess.LayoutWarnings) > 0 || sess.PendingPrompts != 0
+	if hadPrompts {
+		now := time.Now().UTC()
+		for i := range sess.Chat {
+			if sess.Chat[i].Role == "user" && sess.Chat[i].SeenAt == nil {
+				t := now
+				sess.Chat[i].SeenAt = &t
+			}
+		}
+		sess.UpdatedAt = now
+	} else if hadChanges {
+		sess.UpdatedAt = time.Now().UTC()
+	}
 	sess.Prompts = nil
 	sess.LayoutWarnings = nil
 	sess.PendingPrompts = 0
-	sess.UpdatedAt = time.Now().UTC()
+	if !hadChanges {
+		return out, nil
+	}
 	return out, s.saveLocked(state)
+}
+
+func (s *Store) MarkWorking(file string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, err := s.loadLocked()
+	if err != nil {
+		return false, err
+	}
+	key := Key(file)
+	sess := state.Sessions[key]
+	if sess == nil {
+		return false, os.ErrNotExist
+	}
+	now := time.Now().UTC()
+	changed := false
+	for i := range sess.Chat {
+		if sess.Chat[i].Role == "user" && sess.Chat[i].SeenAt != nil && sess.Chat[i].WorkingAt == nil && sess.Chat[i].DoneAt == nil {
+			t := now
+			sess.Chat[i].WorkingAt = &t
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	sess.UpdatedAt = now
+	if err := s.saveLocked(state); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) GetByKey(key string) (*Session, error) {
@@ -192,9 +291,37 @@ func (s *Store) AppendAgentReply(file, message string) error {
 	if sess == nil {
 		return os.ErrNotExist
 	}
-	sess.Chat = append(sess.Chat, ChatMessage{Role: "agent", Message: message, At: time.Now().UTC()})
-	sess.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	for i := range sess.Chat {
+		if sess.Chat[i].Role == "user" && sess.Chat[i].SeenAt != nil && sess.Chat[i].DoneAt == nil {
+			t := now
+			sess.Chat[i].DoneAt = &t
+		}
+	}
+	sess.Chat = append(sess.Chat, ChatMessage{
+		ID:      newChatMessageID(),
+		Role:    "agent",
+		Message: message,
+		At:      now,
+	})
+	sess.Chat = trimChat(sess.Chat)
+	sess.UpdatedAt = now
 	return s.saveLocked(state)
+}
+
+func trimChat(chat []ChatMessage) []ChatMessage {
+	if len(chat) <= maxChatEntries {
+		return chat
+	}
+	return append([]ChatMessage(nil), chat[len(chat)-maxChatEntries:]...)
+}
+
+func newChatMessageID() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return "msg_" + hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("msg_%d", time.Now().UTC().UnixNano())
 }
 
 func (s *Store) loadLocked() (State, error) {

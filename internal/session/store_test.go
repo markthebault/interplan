@@ -1,6 +1,8 @@
 package session
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -152,5 +154,207 @@ func TestTextAnnotationPromptFieldsSurvivePoll(t *testing.T) {
 	}
 	if got := prompt.Target["context"]; got != "A paragraph with selected quote inside it." {
 		t.Fatalf("target context = %v", got)
+	}
+}
+
+func TestStorePathAndHasOpenSessions(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	store := NewStore(statePath)
+	if got := store.Path(); got != statePath {
+		t.Fatalf("Path() = %q, want %q", got, statePath)
+	}
+	hasOpen, err := store.HasOpenSessions()
+	if err != nil || hasOpen {
+		t.Fatalf("empty HasOpenSessions = (%v, %v), want (false, nil)", hasOpen, err)
+	}
+	if _, err := store.Open("/tmp/a.html", URLFor(Key("/tmp/a.html"), 37917), false); err != nil {
+		t.Fatalf("Open a: %v", err)
+	}
+	if _, err := store.Open("/tmp/b.html", URLFor(Key("/tmp/b.html"), 37917), false); err != nil {
+		t.Fatalf("Open b: %v", err)
+	}
+	hasOpen, err = store.HasOpenSessions()
+	if err != nil || !hasOpen {
+		t.Fatalf("two open HasOpenSessions = (%v, %v), want (true, nil)", hasOpen, err)
+	}
+	if _, err := store.End("/tmp/a.html", "agent"); err != nil {
+		t.Fatalf("End a: %v", err)
+	}
+	hasOpen, err = store.HasOpenSessions()
+	if err != nil || !hasOpen {
+		t.Fatalf("one open HasOpenSessions = (%v, %v), want (true, nil)", hasOpen, err)
+	}
+	if _, err := store.End("/tmp/b.html", "user"); err != nil {
+		t.Fatalf("End b: %v", err)
+	}
+	hasOpen, err = store.HasOpenSessions()
+	if err != nil || hasOpen {
+		t.Fatalf("all ended HasOpenSessions = (%v, %v), want (false, nil)", hasOpen, err)
+	}
+}
+
+func TestAddPromptsRejectsEndedSession(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	file := "/tmp/ended.html"
+	key := Key(file)
+	if _, err := store.Open(file, URLFor(key, 37917), false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := store.AddPrompts(key, PromptPost{
+		Prompts:    []protocol.Prompt{{Tag: "message", Prompt: "Final note"}},
+		EndSession: true,
+	}); err != nil {
+		t.Fatalf("final AddPrompts: %v", err)
+	}
+	_, err := store.AddPrompts(key, PromptPost{
+		Prompts: []protocol.Prompt{{Tag: "message", Prompt: "Too late"}},
+	})
+	var endedErr SessionEndedError
+	if !errors.As(err, &endedErr) {
+		t.Fatalf("expected SessionEndedError, got %v", err)
+	}
+	sess, err := store.GetByKey(key)
+	if err != nil {
+		t.Fatalf("GetByKey: %v", err)
+	}
+	if len(sess.Chat) != 1 || sess.Chat[0].Message != "Final note" {
+		t.Fatalf("unexpected chat after rejected post-end prompt: %+v", sess.Chat)
+	}
+
+	// Reopening allows prompts again.
+	if _, err := store.Open(file, URLFor(key, 37917), true); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if _, err := store.AddPrompts(key, PromptPost{
+		Prompts: []protocol.Prompt{{Tag: "message", Prompt: "Back again"}},
+	}); err != nil {
+		t.Fatalf("AddPrompts after reopen: %v", err)
+	}
+}
+
+func TestUnifiedChatReceiptsAndCap(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	file := "/tmp/receipts.html"
+	key := Key(file)
+	if _, err := store.Open(file, URLFor(key, 37917), false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if _, err := store.AddPrompts(key, PromptPost{
+		Prompts: []protocol.Prompt{{
+			Tag:      "text",
+			Prompt:   "Clarify step 2",
+			Text:     "step 2",
+			Selector: "p.step2",
+			Target:   map[string]any{"kind": "text"},
+		}},
+	}); err != nil {
+		t.Fatalf("AddPrompts: %v", err)
+	}
+
+	// Before Poll: SeenAt/WorkingAt/DoneAt must all be nil.
+	changed, err := store.MarkWorking(file)
+	if err != nil || changed {
+		t.Fatalf("MarkWorking before poll = (%v, %v), want (false, nil)", changed, err)
+	}
+	sess, err := store.GetByKey(key)
+	if err != nil {
+		t.Fatalf("GetByKey: %v", err)
+	}
+	if len(sess.Chat) != 1 {
+		t.Fatalf("chat len = %d, want 1", len(sess.Chat))
+	}
+	u1 := sess.Chat[0]
+	if u1.ID == "" || u1.Role != "user" || u1.Tag != "text" || u1.Message != "Clarify step 2" || u1.Text != "step 2" || u1.Selector != "p.step2" {
+		t.Fatalf("unexpected user chat message: %+v", u1)
+	}
+	if u1.SeenAt != nil || u1.WorkingAt != nil || u1.DoneAt != nil {
+		t.Fatalf("expected all receipts nil before poll: %+v", u1)
+	}
+
+	// Poll delivers prompt -> SeenAt set.
+	poll, err := store.Poll(file)
+	if err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	if len(poll.Prompts) != 1 {
+		t.Fatalf("Poll prompts = %+v", poll.Prompts)
+	}
+	sess, _ = store.GetByKey(key)
+	if sess.Chat[0].SeenAt == nil || sess.Chat[0].WorkingAt != nil || sess.Chat[0].DoneAt != nil {
+		t.Fatalf("expected only SeenAt set after poll: %+v", sess.Chat[0])
+	}
+	firstSeen := *sess.Chat[0].SeenAt
+
+	// MarkWorking after Poll -> WorkingAt set; second call is idempotent.
+	changed, err = store.MarkWorking(file)
+	if err != nil || !changed {
+		t.Fatalf("MarkWorking after poll = (%v, %v), want (true, nil)", changed, err)
+	}
+	changed, err = store.MarkWorking(file)
+	if err != nil || changed {
+		t.Fatalf("second MarkWorking = (%v, %v), want (false, nil)", changed, err)
+	}
+	sess, _ = store.GetByKey(key)
+	if sess.Chat[0].WorkingAt == nil || sess.Chat[0].DoneAt != nil {
+		t.Fatalf("expected WorkingAt set and DoneAt nil: %+v", sess.Chat[0])
+	}
+
+	// AppendAgentReply -> appends agent message and sets DoneAt on seen user messages.
+	if err := store.AppendAgentReply(file, "Clarified step 2."); err != nil {
+		t.Fatalf("AppendAgentReply: %v", err)
+	}
+	sess, _ = store.GetByKey(key)
+	if len(sess.Chat) != 2 {
+		t.Fatalf("chat len = %d, want 2", len(sess.Chat))
+	}
+	if sess.Chat[0].DoneAt == nil {
+		t.Fatalf("expected DoneAt set after agent reply: %+v", sess.Chat[0])
+	}
+	if !sess.Chat[0].SeenAt.Equal(firstSeen) {
+		t.Fatalf("SeenAt changed unexpectedly")
+	}
+	if sess.Chat[1].Role != "agent" || sess.Chat[1].ID == "" || sess.Chat[1].ID == sess.Chat[0].ID || sess.Chat[1].Message != "Clarified step 2." {
+		t.Fatalf("unexpected agent chat message: %+v", sess.Chat[1])
+	}
+
+	// Second user message + reply without file edit -> DoneAt set, subsequent MarkWorking returns false.
+	if _, err := store.AddPrompts(key, PromptPost{
+		Prompts: []protocol.Prompt{{Tag: "message", Prompt: "Looks good"}},
+	}); err != nil {
+		t.Fatalf("AddPrompts 2: %v", err)
+	}
+	if _, err := store.Poll(file); err != nil {
+		t.Fatalf("Poll 2: %v", err)
+	}
+	if err := store.AppendAgentReply(file, "Thanks!"); err != nil {
+		t.Fatalf("AppendAgentReply 2: %v", err)
+	}
+	changed, err = store.MarkWorking(file)
+	if err != nil || changed {
+		t.Fatalf("MarkWorking after DoneAt = (%v, %v), want (false, nil)", changed, err)
+	}
+
+	// Cap at last 200 chat entries.
+	batch := make([]protocol.Prompt, 210)
+	for i := range batch {
+		batch[i] = protocol.Prompt{Tag: "message", Prompt: fmt.Sprintf("msg-%d", i)}
+	}
+	if _, err := store.AddPrompts(key, PromptPost{Prompts: batch}); err != nil {
+		t.Fatalf("AddPrompts batch: %v", err)
+	}
+	sess, _ = store.GetByKey(key)
+	if len(sess.Chat) != 200 {
+		t.Fatalf("chat len = %d, want 200", len(sess.Chat))
+	}
+	if sess.Chat[0].Message != "msg-10" || sess.Chat[199].Message != "msg-209" {
+		t.Fatalf("chat window = [%q .. %q], want [msg-10 .. msg-209]", sess.Chat[0].Message, sess.Chat[199].Message)
+	}
+	ids := make(map[string]bool, len(sess.Chat))
+	for _, msg := range sess.Chat {
+		if msg.ID == "" || ids[msg.ID] {
+			t.Fatalf("duplicate or empty chat ID: %q", msg.ID)
+		}
+		ids[msg.ID] = true
 	}
 }
