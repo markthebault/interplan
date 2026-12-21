@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -591,7 +592,7 @@ func TestRunStopStopsServerAndRemovesMetadata(t *testing.T) {
 				}
 				w.WriteHeader(http.StatusOK)
 				go func() {
-					_ = srv.Close()
+					_ = srv.Shutdown(context.Background())
 				}()
 			})
 			srv = &http.Server{Handler: mux}
