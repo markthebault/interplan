@@ -1,6 +1,6 @@
 # Interplan Implementation Status vs Spec
 
-Comparison against `lavish_axi_clone_spec.html` sections.
+Comparison against the Interplan feature specification sections.
 
 ## ✅ Fully Implemented
 
