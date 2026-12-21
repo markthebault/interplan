@@ -313,6 +313,10 @@ func newHandler(store *session.Store, watcher *FileWatcher, cfg serverConfig) ht
 	if hub == nil {
 		hub = newSessionHub()
 	}
+	var attachments *attachmentStore
+	if store != nil {
+		attachments = newAttachmentStore(store.Path())
+	}
 	if watcher != nil && store != nil {
 		watcher.SetOnChange(func(path string) {
 			changed, err := store.MarkWorking(path)
@@ -400,9 +404,19 @@ func newHandler(store *session.Store, watcher *FileWatcher, cfg serverConfig) ht
 			handleChat(w, r, store, hub, key)
 			return
 		}
+		if key, filename, ok := attachmentRoute(r.URL.Path); ok {
+			if filename == "" && r.Method == http.MethodPost {
+				handleUploadAttachment(w, r, store, attachments, key)
+				return
+			}
+			if filename != "" && r.Method == http.MethodGet {
+				handleGetAttachment(w, r, store, attachments, key, filename)
+				return
+			}
+		}
 		key, ok := promptKey(r.URL.Path)
 		if ok && r.Method == http.MethodPost {
-			handlePrompts(w, r, store, watcher, hub, key, cfg.shutdown)
+			handlePrompts(w, r, store, watcher, hub, attachments, key, cfg.shutdown)
 			return
 		}
 		if key, ok := keyedAction(r.URL.Path, "layout-warnings"); ok && r.Method == http.MethodPost {
@@ -682,17 +696,18 @@ func buildChatResponse(sess *session.Session, presence string) protocol.ChatResp
 	entries := make([]protocol.ChatEntry, 0, len(sess.Chat))
 	for _, msg := range sess.Chat {
 		entries = append(entries, protocol.ChatEntry{
-			ID:        msg.ID,
-			Role:      msg.Role,
-			Tag:       msg.Tag,
-			Message:   msg.Message,
-			Text:      msg.Text,
-			Selector:  msg.Selector,
-			Target:    msg.Target,
-			CreatedAt: msg.At,
-			SeenAt:    msg.SeenAt,
-			WorkingAt: msg.WorkingAt,
-			DoneAt:    msg.DoneAt,
+			ID:          msg.ID,
+			Role:        msg.Role,
+			Tag:         msg.Tag,
+			Message:     msg.Message,
+			Text:        msg.Text,
+			Selector:    msg.Selector,
+			Target:      msg.Target,
+			Attachments: msg.Attachments,
+			CreatedAt:   msg.At,
+			SeenAt:      msg.SeenAt,
+			WorkingAt:   msg.WorkingAt,
+			DoneAt:      msg.DoneAt,
 		})
 	}
 	return protocol.ChatResponse{
@@ -780,11 +795,21 @@ func handleAgentReply(w http.ResponseWriter, r *http.Request, store *session.Sto
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func handlePrompts(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub, key string, shutdown func()) {
+func handlePrompts(w http.ResponseWriter, r *http.Request, store *session.Store, watcher *FileWatcher, hub *sessionHub, attachments *attachmentStore, key string, shutdown func()) {
 	var post session.PromptPost
 	if err := json.NewDecoder(r.Body).Decode(&post); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if attachments != nil {
+		if err := attachments.canonicalizePrompts(key, post.Prompts); err != nil {
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{
+				Error:   "invalid_attachment",
+				Code:    "INVALID_ATTACHMENT",
+				Message: err.Error(),
+			})
+			return
+		}
 	}
 	sess, err := store.AddPrompts(key, post)
 	if errors.Is(err, os.ErrNotExist) {

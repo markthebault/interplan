@@ -39,15 +39,27 @@ type PollSessionInfo struct {
 	EndedBy      string `json:"ended_by,omitempty" toon:"ended_by,omitempty"`
 }
 
+type Attachment struct {
+	ID       string `json:"id" toon:"id"`
+	Path     string `json:"path" toon:"path"`
+	URL      string `json:"url,omitempty" toon:"url,omitempty"`
+	MimeType string `json:"mime_type" toon:"mime_type"`
+	Filename string `json:"filename,omitempty" toon:"filename,omitempty"`
+	Bytes    int64  `json:"bytes" toon:"bytes"`
+	Width    int    `json:"width,omitempty" toon:"width,omitempty"`
+	Height   int    `json:"height,omitempty" toon:"height,omitempty"`
+}
+
 type Prompt struct {
-	UID      string         `json:"uid,omitempty" toon:"uid,omitempty"`
-	Tag      string         `json:"tag" toon:"tag"`
-	Prompt   string         `json:"prompt" toon:"prompt"`
-	Text     string         `json:"text,omitempty" toon:"text,omitempty"`
-	Selector string         `json:"selector,omitempty" toon:"selector,omitempty"`
-	QueueKey string         `json:"queue_key,omitempty" toon:"queue_key,omitempty"`
-	Target   map[string]any `json:"target,omitempty" toon:"target,omitempty"`
-	Value    any            `json:"value,omitempty" toon:"value,omitempty"`
+	UID         string         `json:"uid,omitempty" toon:"uid,omitempty"`
+	Tag         string         `json:"tag" toon:"tag"`
+	Prompt      string         `json:"prompt" toon:"prompt"`
+	Text        string         `json:"text,omitempty" toon:"text,omitempty"`
+	Selector    string         `json:"selector,omitempty" toon:"selector,omitempty"`
+	QueueKey    string         `json:"queue_key,omitempty" toon:"queue_key,omitempty"`
+	Target      map[string]any `json:"target,omitempty" toon:"target,omitempty"`
+	Value       any            `json:"value,omitempty" toon:"value,omitempty"`
+	Attachments []Attachment   `json:"attachments,omitempty" toon:"attachments,omitempty"`
 }
 
 type LayoutWarning struct {
@@ -79,17 +91,18 @@ type ServerMetadata struct {
 }
 
 type ChatEntry struct {
-	ID        string         `json:"id,omitempty"`
-	Role      string         `json:"role"`
-	Tag       string         `json:"tag,omitempty"`
-	Message   string         `json:"message"`
-	Text      string         `json:"text,omitempty"`
-	Selector  string         `json:"selector,omitempty"`
-	Target    map[string]any `json:"target,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
-	SeenAt    *time.Time     `json:"seen_at,omitempty"`
-	WorkingAt *time.Time     `json:"working_at,omitempty"`
-	DoneAt    *time.Time     `json:"done_at,omitempty"`
+	ID          string         `json:"id,omitempty"`
+	Role        string         `json:"role"`
+	Tag         string         `json:"tag,omitempty"`
+	Message     string         `json:"message"`
+	Text        string         `json:"text,omitempty"`
+	Selector    string         `json:"selector,omitempty"`
+	Target      map[string]any `json:"target,omitempty"`
+	Attachments []Attachment   `json:"attachments,omitempty"`
+	CreatedAt   time.Time      `json:"created_at"`
+	SeenAt      *time.Time     `json:"seen_at,omitempty"`
+	WorkingAt   *time.Time     `json:"working_at,omitempty"`
+	DoneAt      *time.Time     `json:"done_at,omitempty"`
 }
 
 type ChatResponse struct {

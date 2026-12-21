@@ -708,7 +708,7 @@ func TestRunStopRejectsNonInterplanAndBadTokenAndPreservesOtherPortMeta(t *testi
 	})
 	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		go func() { _ = srv.Close() }()
+		go func() { _ = srv.Shutdown(context.Background()) }()
 	})
 	srv = &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()

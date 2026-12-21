@@ -204,6 +204,7 @@ The browser review UI supports:
 - local iframe preview of the artifact with collapsible sidebar
 - unified Conversation panel with live presence badge (`Agent listening`, `Agent working`, `No agent listening`), Markdown agent replies, and 3-stage delivery receipts (**Seen**, **Working**, **Done**)
 - element, selected-text, and table-cell (row + column header) annotations
+- image attachments in both the annotation modal and composer (paste screenshots, drag-and-drop, or file picker; stored locally and returned as file paths in `interplan poll`)
 - queued note cards with inline **Edit** (scrolling back to the target) and **Remove**, plus session-scoped draft persistence across reloads
 - structured input collection from native form controls, `data-interplan-question`, and `data-interplan-action`
 - opt-in **Revisions** legend popover (`data-interplan-revisions` + `data-interplan-revision`) with step-through **Reveal** highlighting

@@ -118,6 +118,21 @@ body.annotating iframe{cursor:crosshair}
 .modal button:hover:not(:disabled){background:#243044}
 .modal button.primary{background:#f6c84c;color:#111827;border-color:#f6c84c;font-weight:700}
 .modal button.primary:hover:not(:disabled){background:#eab308}
+.composer.drop-active,.modal.drop-active{outline:2px dashed #2563eb;outline-offset:-3px}
+.att-strip{display:flex;flex-wrap:wrap;gap:6px}
+.att-strip:empty{display:none}
+.att-chip{position:relative;display:inline-flex;align-items:center;gap:6px;padding:4px 6px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:11px;color:#334155;max-width:100%}
+.modal .att-chip{background:#111827;border-color:#334155;color:#cbd5e1}
+.att-chip.att-error{border-color:#ef4444;background:#fef2f2;color:#991b1b}
+.modal .att-chip.att-error{background:#2b1115;border-color:#f87171;color:#fecaca}
+.att-thumb{width:38px;height:38px;object-fit:cover;border-radius:5px;border:1px solid rgba(148,163,184,.35);flex-shrink:0;background:#e2e8f0}
+.att-meta{display:flex;flex-direction:column;min-width:0;max-width:130px}
+.att-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.att-state{font-size:10px;opacity:.8}
+.att-btn{padding:2px 6px;font-size:11px;border-radius:5px}
+.att-gallery{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.att-gallery a{display:inline-block;line-height:0;border-radius:6px;overflow:hidden;border:1px solid #cbd5e1}
+.att-gallery img{display:block;width:64px;height:64px;object-fit:cover;background:#e2e8f0}
 @media (max-width: 860px){
   body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(42vh,1fr) minmax(240px,46vh)}
   body.sidebar-collapsed{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
@@ -156,21 +171,25 @@ body.annotating iframe{cursor:crosshair}
     <div class="chat-feed" id="chatFeed"></div>
     <div class="chips" id="chips"></div>
   </div>
-  <div class="composer">
-    <textarea id="prompt" placeholder="Comment for the agent (Enter to send, Shift+Enter for newline)"></textarea>
-    <div class="actions"><button class="primary" id="send">Send</button><button id="end">Send &amp; End</button></div>
+  <div class="composer" id="composerBox">
+    <div class="att-strip" id="composerAttachments"></div>
+    <textarea id="prompt" placeholder="Comment or paste screenshot (Enter to send, Shift+Enter for newline)"></textarea>
+    <input type="file" id="composerFileInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+    <div class="actions"><button class="primary" id="send">Send</button><button id="end">Send &amp; End</button><button type="button" id="composerAttachBtn" title="Attach or paste image (PNG, JPEG, WebP, GIF)">Attach image</button></div>
     <div id="status"></div>
   </div>
 </aside>
 <div id="annotationHoverOutline" aria-hidden="true"></div>
 <div class="ended-banner" id="endedBanner">Session ended</div>
 <div class="modal-backdrop" id="modal">
-  <div class="modal">
+  <div class="modal" id="modalBox">
     <h2 id="modalTitle">Annotate element</h2>
     <div class="target" id="modalTarget"></div>
-    <textarea id="annotationText" placeholder="Annotation for this UI element"></textarea>
-    <div class="modal-hint" id="modalHint">Enter to queue · Shift+Enter for newline · Cmd/Ctrl+Enter to queue &amp; send · Esc to close when empty</div>
-    <div class="actions"><button id="cancelAnnotation">Cancel</button><button class="primary" id="queueAnnotation">Queue</button></div>
+    <div class="att-strip" id="modalAttachments"></div>
+    <textarea id="annotationText" placeholder="Annotation for this UI element (paste or drop screenshots here)"></textarea>
+    <input type="file" id="modalFileInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+    <div class="modal-hint" id="modalHint">Enter to queue · Shift+Enter for newline · Cmd/Ctrl+Enter to queue &amp; send · Paste/drop images · Esc to close when empty</div>
+    <div class="actions"><button id="cancelAnnotation">Cancel</button><button type="button" id="modalAttachBtn" title="Attach or paste image (PNG, JPEG, WebP, GIF)">Attach image</button><button class="primary" id="queueAnnotation">Queue</button></div>
   </div>
 </div>
 <script>
@@ -196,6 +215,14 @@ const chips = document.getElementById("chips");
 const chatFeed = document.getElementById("chatFeed");
 const conversationScroll = document.getElementById("conversationScroll");
 const modal = document.getElementById("modal");
+const modalBox = document.getElementById("modalBox");
+const composerBox = document.getElementById("composerBox");
+const composerAttachmentsEl = document.getElementById("composerAttachments");
+const composerFileInput = document.getElementById("composerFileInput");
+const composerAttachBtn = document.getElementById("composerAttachBtn");
+const modalAttachmentsEl = document.getElementById("modalAttachments");
+const modalFileInput = document.getElementById("modalFileInput");
+const modalAttachBtn = document.getElementById("modalAttachBtn");
 const annotationText = document.getElementById("annotationText");
 const modalTitle = document.getElementById("modalTitle");
 const modalTarget = document.getElementById("modalTarget");
@@ -216,6 +243,9 @@ let annotate = !initialSessionEnded;
 let userToggledAnnotate = false;
 let pendingTarget = null;
 let queued = [];
+let composerAttachments = [];
+let modalAttachments = [];
+const MAX_ATTACHMENTS_PER_PROMPT = 4;
 let editingQueuedIndex = -1;
 let chatEntries = [];
 let lastChatDigest = "";
@@ -241,12 +271,23 @@ let sessionEnded = false;
 let chatPollTimer = null;
 let sseConnected = false;
 
+function readyAttachments(list){
+  return (list || []).filter(item => item && item.status === "ready" && item.data).map(item => item.data);
+}
+function hasUploadingAttachments(list){
+  return (list || []).some(item => item && item.status === "uploading");
+}
+function hasModalContent(){
+  return annotationText.value.trim() !== "" || modalAttachments.length > 0;
+}
 function saveDraftState(){
   try {
     const payload = {
       queued: queued,
       composer: prompt.value,
+      composerAttachments: readyAttachments(composerAttachments),
       modalDraft: annotationText.value,
+      modalAttachments: readyAttachments(modalAttachments),
       pendingTarget: pendingTarget,
       modalOpen: modal.classList.contains("open")
     };
@@ -266,10 +307,207 @@ function restoreDraftState(){
     if(!saved || typeof saved !== "object") return;
     if(Array.isArray(saved.queued)) queued = saved.queued;
     if(typeof saved.composer === "string") prompt.value = saved.composer;
+    if(Array.isArray(saved.composerAttachments)){
+      composerAttachments = saved.composerAttachments.map(att => ({status: "ready", data: att, previewUrl: att.url || ""}));
+    }
     if(!initialSessionEnded && saved.modalOpen && saved.pendingTarget){
-      openAnnotation(saved.pendingTarget, typeof saved.modalDraft === "string" ? saved.modalDraft : "");
+      const restoredModalAtts = Array.isArray(saved.modalAttachments)
+        ? saved.modalAttachments.map(att => ({status: "ready", data: att, previewUrl: att.url || ""}))
+        : [];
+      openAnnotation(saved.pendingTarget, typeof saved.modalDraft === "string" ? saved.modalDraft : "", restoredModalAtts);
     }
   } catch {}
+}
+
+function formatBytes(n){
+  const v = Number(n || 0);
+  if(v >= 1048576) return (v / 1048576).toFixed(1) + " MB";
+  if(v >= 1024) return Math.round(v / 1024) + " KB";
+  return v + " B";
+}
+
+function renderAttachmentStrip(container, list){
+  container.innerHTML = "";
+  list.forEach((entry, idx) => {
+    const chip = document.createElement("div");
+    chip.className = "att-chip" + (entry.status === "error" ? " att-error" : "");
+    const src = (entry.data && entry.data.url) || entry.previewUrl || "";
+    if(src){
+      const img = document.createElement("img");
+      img.className = "att-thumb";
+      img.src = src;
+      img.alt = (entry.data && entry.data.filename) || entry.filename || "image";
+      chip.appendChild(img);
+    }
+    const meta = document.createElement("div");
+    meta.className = "att-meta";
+    const nameEl = document.createElement("span");
+    nameEl.className = "att-name";
+    nameEl.textContent = (entry.data && entry.data.filename) || entry.filename || "pasted-image.png";
+    meta.appendChild(nameEl);
+    const stateEl = document.createElement("span");
+    stateEl.className = "att-state";
+    if(entry.status === "uploading"){
+      stateEl.textContent = "Uploading...";
+    } else if(entry.status === "error"){
+      stateEl.textContent = entry.error || "Upload failed";
+    } else if(entry.data){
+      const dims = (entry.data.width && entry.data.height) ? (entry.data.width + "×" + entry.data.height + " · ") : "";
+      stateEl.textContent = dims + formatBytes(entry.data.bytes);
+    }
+    meta.appendChild(stateEl);
+    chip.appendChild(meta);
+
+    if(entry.status === "error" && entry.file){
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "att-btn";
+      retryBtn.textContent = "Retry";
+      retryBtn.onclick = () => uploadAttachmentEntry(entry, list, container);
+      chip.appendChild(retryBtn);
+    }
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "att-btn";
+    rmBtn.textContent = "×";
+    rmBtn.title = "Remove image";
+    rmBtn.onclick = () => {
+      if(entry.objectUrl){ try { URL.revokeObjectURL(entry.objectUrl); } catch {} }
+      list.splice(idx, 1);
+      renderAttachmentStrip(container, list);
+      saveDraftState();
+    };
+    chip.appendChild(rmBtn);
+    container.appendChild(chip);
+  });
+}
+
+function renderAttachmentGallery(attachments){
+  if(!Array.isArray(attachments) || attachments.length === 0) return null;
+  const wrap = document.createElement("div");
+  wrap.className = "att-gallery";
+  for(const att of attachments){
+    if(!att || !att.url) continue;
+    const link = document.createElement("a");
+    link.href = att.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = (att.filename || "image") + (att.width && att.height ? (" (" + att.width + "×" + att.height + ")") : "");
+    const img = document.createElement("img");
+    img.src = att.url;
+    img.alt = att.filename || "Attached image";
+    link.appendChild(img);
+    wrap.appendChild(link);
+  }
+  return wrap.childNodes.length ? wrap : null;
+}
+
+async function uploadAttachmentEntry(entry, list, container){
+  entry.status = "uploading";
+  entry.error = "";
+  renderAttachmentStrip(container, list);
+  try {
+    const form = new FormData();
+    form.append("file", entry.file, entry.filename || "pasted-image.png");
+    const res = await fetch("/api/" + key + "/attachments", {method: "POST", body: form});
+    if(res.status === 409){
+      let msg = "Session ended.";
+      try { const d = await res.json(); if(d && d.message) msg = d.message; } catch {}
+      markSessionEnded(msg);
+      return;
+    }
+    if(!res.ok){
+      let msg = "Upload failed (" + res.status + ")";
+      try { const d = await res.json(); if(d && d.message) msg = d.message; } catch {}
+      entry.status = "error";
+      entry.error = msg;
+      renderAttachmentStrip(container, list);
+      return;
+    }
+    const att = await res.json();
+    entry.status = "ready";
+    entry.data = att;
+    entry.file = null;
+    if(entry.objectUrl){ try { URL.revokeObjectURL(entry.objectUrl); } catch {} entry.objectUrl = ""; }
+    renderAttachmentStrip(container, list);
+    saveDraftState();
+  } catch {
+    entry.status = "error";
+    entry.error = "Network error";
+    renderAttachmentStrip(container, list);
+  }
+}
+
+function attachFilesToList(files, list, container, feedbackEl){
+  if(sessionEnded) return;
+  const arr = Array.from(files || []).filter(f => f && String(f.type || "").toLowerCase().startsWith("image/"));
+  if(!arr.length) return;
+  for(const file of arr){
+    if(list.length >= MAX_ATTACHMENTS_PER_PROMPT){
+      if(feedbackEl) feedbackEl.textContent = "Up to " + MAX_ATTACHMENTS_PER_PROMPT + " images per note.";
+      break;
+    }
+    const ext = (file.type || "image/png").split("/")[1] || "png";
+    const fname = file.name && file.name.trim() ? file.name.trim() : ("screenshot-" + Date.now() + "." + ext.replace("jpeg", "jpg"));
+    let objUrl = "";
+    try { objUrl = URL.createObjectURL(file); } catch {}
+    const entry = {status: "uploading", file: file, filename: fname, previewUrl: objUrl, objectUrl: objUrl, data: null, error: ""};
+    list.push(entry);
+    uploadAttachmentEntry(entry, list, container);
+  }
+}
+
+function extractClipboardImages(event){
+  const cd = event && event.clipboardData;
+  if(!cd) return [];
+  const files = [];
+  if(cd.items && cd.items.length){
+    for(const item of Array.from(cd.items)){
+      if(item && item.kind === "file" && String(item.type || "").toLowerCase().startsWith("image/")){
+        const f = item.getAsFile();
+        if(f) files.push(f);
+      }
+    }
+  }
+  if(!files.length && cd.files && cd.files.length){
+    for(const f of Array.from(cd.files)){
+      if(f && String(f.type || "").toLowerCase().startsWith("image/")) files.push(f);
+    }
+  }
+  return files;
+}
+
+function bindImageDropAndPaste(targetEl, dropZoneEl, list, container, feedbackEl){
+  targetEl.addEventListener("paste", event => {
+    const imgs = extractClipboardImages(event);
+    if(!imgs.length) return;
+    const plain = event.clipboardData ? String(event.clipboardData.getData("text/plain") || "") : "";
+    if(!plain.trim()) event.preventDefault();
+    attachFilesToList(imgs, list, container, feedbackEl);
+  });
+  dropZoneEl.addEventListener("dragover", event => {
+    if(sessionEnded) return;
+    if(event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files")){
+      event.preventDefault();
+      dropZoneEl.classList.add("drop-active");
+    }
+  });
+  dropZoneEl.addEventListener("dragleave", event => {
+    if(!dropZoneEl.contains(event.relatedTarget)){
+      dropZoneEl.classList.remove("drop-active");
+    }
+  });
+  dropZoneEl.addEventListener("drop", event => {
+    dropZoneEl.classList.remove("drop-active");
+    if(sessionEnded) return;
+    const files = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files : [];
+    const imgs = Array.from(files).filter(f => f && String(f.type || "").toLowerCase().startsWith("image/"));
+    if(imgs.length){
+      event.preventDefault();
+      attachFilesToList(imgs, list, container, feedbackEl);
+    }
+  });
 }
 
 function updateSidebarBadge(){
@@ -498,6 +736,9 @@ function renderChat(){
       msgEl.className = "bubble-body";
       msgEl.textContent = entry.message || "";
       bubble.appendChild(msgEl);
+
+      const gallery = renderAttachmentGallery(entry.attachments);
+      if(gallery) bubble.appendChild(gallery);
 
       const receipts = document.createElement("div");
       receipts.className = "receipts";
@@ -939,7 +1180,7 @@ function markSessionEnded(message){
   hideAnnotationHoverOutline();
   annotateBtn.classList.remove("active");
   annotateBtn.textContent = "Annotate";
-  for(const id of ["annotate","reload","send","end","endOnly","queueAnnotation","revisionsBtn","revealRevision"]){
+  for(const id of ["annotate","reload","send","end","endOnly","queueAnnotation","revisionsBtn","revealRevision","composerAttachBtn","modalAttachBtn"]){
     const el = document.getElementById(id);
     if(el) el.disabled = true;
   }
@@ -1083,6 +1324,9 @@ function renderChips(){
       body.textContent = item.prompt || "";
       chip.appendChild(body);
 
+      const chipGallery = renderAttachmentGallery(item.attachments);
+      if(chipGallery) chip.appendChild(chipGallery);
+
       const actions = document.createElement("div");
       actions.className = "chip-actions";
       const editBtn = document.createElement("button");
@@ -1111,9 +1355,11 @@ function renderChips(){
   });
   updateSidebarBadge();
 }
-function openAnnotation(target, initialDraft){
+function openAnnotation(target, initialDraft, initialAttachments){
   hideAnnotationHoverOutline();
   pendingTarget = target;
+  modalAttachments = Array.isArray(initialAttachments) ? initialAttachments : [];
+  renderAttachmentStrip(modalAttachmentsEl, modalAttachments);
   const label = friendlyTargetLabel(target.tag);
   const snippet = displaySnippet(target.text);
   const tableParts = [];
@@ -1124,14 +1370,14 @@ function openAnnotation(target, initialDraft){
   if(target.kind === "text"){
     modalTitle.textContent = "Comment on selected text";
     modalTarget.textContent = "Text selected: " + snippet + tableSuffix;
-    annotationText.placeholder = "Comment on this selected text";
+    annotationText.placeholder = "Comment on this selected text (paste or drop screenshots here)";
   } else {
     modalTitle.textContent = "Comment on this " + label;
     modalTarget.textContent = (snippet ? "Selected " + label + ": " + snippet : "Selected " + label) + tableSuffix;
-    annotationText.placeholder = "Comment on this " + label;
+    annotationText.placeholder = "Comment on this " + label + " (paste or drop screenshots here)";
   }
   annotationText.value = typeof initialDraft === "string" ? initialDraft : "";
-  modalHint.textContent = "Enter to queue · Shift+Enter for newline · Cmd/Ctrl+Enter to queue & send · Esc to close when empty";
+  modalHint.textContent = "Enter to queue · Shift+Enter for newline · Cmd/Ctrl+Enter to queue & send · Paste/drop images · Esc to close when empty";
   modal.classList.add("open");
   saveDraftState();
   setTimeout(() => annotationText.focus(), 0);
@@ -1140,21 +1386,34 @@ function closeAnnotation(){
   modal.classList.remove("open");
   pendingTarget = null;
   annotationText.value = "";
+  for(const entry of modalAttachments){
+    if(entry && entry.objectUrl){ try { URL.revokeObjectURL(entry.objectUrl); } catch {} }
+  }
+  modalAttachments = [];
+  renderAttachmentStrip(modalAttachmentsEl, modalAttachments);
   saveDraftState();
 }
 function queueCurrentAnnotation(){
+  if(!pendingTarget) return false;
+  if(hasUploadingAttachments(modalAttachments)){
+    modalHint.textContent = "Wait for image uploads to finish before queueing.";
+    return false;
+  }
+  const atts = readyAttachments(modalAttachments);
   const text = annotationText.value.trim();
-  if(!text || !pendingTarget) return false;
+  if(!text && !atts.length) return false;
+  const promptText = text || "[image attachment]";
   if(pendingTarget.kind === "text"){
     const t = {kind:"text", selector:pendingTarget.selector, tag:pendingTarget.tag, text:pendingTarget.text || "", context:pendingTarget.context || ""};
     if(pendingTarget.table_column) t.table_column = pendingTarget.table_column;
     if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
     upsertQueuedPrompt({
       tag:"text",
-      prompt:text,
+      prompt:promptText,
       text:pendingTarget.text || "",
       selector:pendingTarget.selector,
-      target:t
+      target:t,
+      attachments:atts
     });
   } else {
     const t = {kind:"element", selector:pendingTarget.selector, tag:pendingTarget.tag, text:pendingTarget.text || ""};
@@ -1162,10 +1421,11 @@ function queueCurrentAnnotation(){
     if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
     upsertQueuedPrompt({
       tag:"element",
-      prompt:text,
+      prompt:promptText,
       text:pendingTarget.text || "",
       selector:pendingTarget.selector,
-      target:t
+      target:t,
+      attachments:atts
     });
   }
   closeAnnotation();
@@ -1198,11 +1458,19 @@ function toWirePrompt(item){
   if(qk) out.queue_key = qk;
   if(item.target && typeof item.target === "object") out.target = item.target;
   if(item.value !== undefined) out.value = item.value;
+  if(Array.isArray(item.attachments) && item.attachments.length){
+    out.attachments = item.attachments.map(att => ({id: att.id, filename: att.filename || ""}));
+  }
   return out;
 }
 async function send(endSession){
   if(sessionEnded) return;
+  if(hasUploadingAttachments(composerAttachments)){
+    statusEl.textContent = "Wait for image uploads to finish before sending.";
+    return;
+  }
   const text = prompt.value.trim();
+  const compAtts = readyAttachments(composerAttachments);
   const combined = [];
   const seenKeys = new Map();
   function addPrompt(p){
@@ -1225,9 +1493,11 @@ async function send(endSession){
     if(qk && seenKeys.has(qk)) continue;
     addPrompt(inputItem);
   }
-  if(text) addPrompt({tag:"message", prompt:text});
+  if(text || compAtts.length){
+    addPrompt({tag:"message", prompt: text || "[image attachment]", attachments: compAtts});
+  }
   if(!combined.length && !endSession){
-    statusEl.textContent = "Type a comment or queue an annotation first.";
+    statusEl.textContent = "Type a comment, attach an image, or queue an annotation first.";
     return;
   }
   const domSnapshot = collectDomSnapshot();
@@ -1251,16 +1521,25 @@ async function send(endSession){
     markSessionEnded(msg);
     return;
   }
-  statusEl.textContent = res.ok ? (endSession ? "Sent and ended." : "Sent.") : "Send failed.";
-  if(res.ok){
-    prompt.value = "";
-    queued = [];
-    editingQueuedIndex = -1;
-    saveDraftState();
-    renderChips();
-    fetchChat();
+  if(!res.ok){
+    let errMsg = "Send failed.";
+    try {
+      const errData = await res.json();
+      if(errData && errData.message) errMsg = errData.message;
+    } catch {}
+    statusEl.textContent = errMsg;
+    return;
   }
-  if(res.ok && endSession) markSessionEnded("Session ended.");
+  statusEl.textContent = endSession ? "Sent and ended." : "Sent.";
+  prompt.value = "";
+  composerAttachments = [];
+  renderAttachmentStrip(composerAttachmentsEl, composerAttachments);
+  queued = [];
+  editingQueuedIndex = -1;
+  saveDraftState();
+  renderChips();
+  fetchChat();
+  if(endSession) markSessionEnded("Session ended.");
 }
 
 function updateDocumentMeta(data){
@@ -1461,8 +1740,21 @@ annotationText.addEventListener("keydown", event => {
   }
 });
 
+composerAttachBtn.onclick = () => { if(!sessionEnded) composerFileInput.click(); };
+composerFileInput.addEventListener("change", () => {
+  attachFilesToList(composerFileInput.files, composerAttachments, composerAttachmentsEl, statusEl);
+  composerFileInput.value = "";
+});
+modalAttachBtn.onclick = () => { if(!sessionEnded) modalFileInput.click(); };
+modalFileInput.addEventListener("change", () => {
+  attachFilesToList(modalFileInput.files, modalAttachments, modalAttachmentsEl, modalHint);
+  modalFileInput.value = "";
+});
+bindImageDropAndPaste(composerBox, composerBox, composerAttachments, composerAttachmentsEl, statusEl);
+bindImageDropAndPaste(modalBox, modalBox, modalAttachments, modalAttachmentsEl, modalHint);
+
 modal.addEventListener("click", event => {
-  if(event.target === modal && annotationText.value.trim() === ""){
+  if(event.target === modal && !hasModalContent()){
     closeAnnotation();
   }
 });
@@ -1480,10 +1772,10 @@ document.addEventListener("keydown", event => {
       return;
     }
     if(modal.classList.contains("open")){
-      if(annotationText.value.trim() === ""){
+      if(!hasModalContent()){
         closeAnnotation();
       } else {
-        modalHint.textContent = "Draft preserved — clear text or click Cancel to discard.";
+        modalHint.textContent = "Draft preserved — clear text/images or click Cancel to discard.";
       }
     }
   }
@@ -1491,6 +1783,8 @@ document.addEventListener("keydown", event => {
 
 restoreSidebarState();
 restoreDraftState();
+renderAttachmentStrip(composerAttachmentsEl, composerAttachments);
+renderAttachmentStrip(modalAttachmentsEl, modalAttachments);
 applyAnnotateUI();
 renderChips();
 renderChat();

@@ -115,14 +115,15 @@ func (s *Store) AddPrompts(key string, post PromptPost) (*Session, error) {
 	sess.DOMSnapshot = post.DOMSnapshot
 	for _, p := range post.Prompts {
 		sess.Chat = append(sess.Chat, ChatMessage{
-			ID:       newChatMessageID(),
-			Role:     "user",
-			Tag:      p.Tag,
-			Message:  p.Prompt,
-			Text:     p.Text,
-			Selector: p.Selector,
-			Target:   p.Target,
-			At:       now,
+			ID:          newChatMessageID(),
+			Role:        "user",
+			Tag:         p.Tag,
+			Message:     p.Prompt,
+			Text:        p.Text,
+			Selector:    p.Selector,
+			Target:      p.Target,
+			Attachments: append([]protocol.Attachment(nil), p.Attachments...),
+			At:          now,
 		})
 	}
 	sess.Chat = trimChat(sess.Chat)

@@ -82,6 +82,7 @@ Key fields in `poll` output:
 - `tag: element`: clicked element annotation (`selector`, `text`, and `target.table_row` / `target.table_column` when inside a table cell).
 - `tag: text`: selected-text annotation (`text` quote + `target.context` + `selector`).
 - `tag: input` / `choice` / `action`: structured values from native form controls or `data-interplan-action` buttons.
+- `attachments`: optional uploaded reference images (`path`, `mime_type`, `width`, `height`, `bytes`) — open `path` directly to inspect user screenshots.
 - `dom_snapshot`: compact snapshot of visible headings, landmarks, and annotated anchors.
 
 Single-listener guard:
