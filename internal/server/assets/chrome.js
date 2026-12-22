@@ -13,6 +13,8 @@
 
   const DRAFT_STORAGE_KEY = "interplan:draft:" + key;
   const SIDEBAR_STORAGE_KEY = "interplan:sidebarCollapsed";
+  const MOBILE_SHEET_STORAGE_KEY = "interplan:mobileSheetOpen:" + key;
+  const MOBILE_BREAKPOINT_QUERY = "(max-width: 860px)";
   const IS_MAC = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
   const MOD_KEY = IS_MAC ? "⌘" : "Ctrl+";
   const MAX_ATTACHMENTS_PER_PROMPT = 4;
@@ -56,6 +58,18 @@
   const presenceText = document.getElementById("presenceText");
   const toggleSidebarBtn = document.getElementById("toggleSidebar");
   const sidebarBadge = document.getElementById("sidebarBadge");
+  const mobileDock = document.getElementById("mobileDock");
+  const mobileDockSummary = document.getElementById("mobileDockSummary");
+  const mobileDockBadge = document.getElementById("mobileDockBadge");
+  const sheetBackdrop = document.getElementById("sheetBackdrop");
+  const closeMobileSheetBtn = document.getElementById("closeMobileSheet");
+  const sheetDragHandle = document.getElementById("sheetDragHandle");
+  const mobileMenuWrap = document.getElementById("mobileMenuWrap");
+  const mobileMenuBtn = document.getElementById("mobileMenuBtn");
+  const mobileMenuPopover = document.getElementById("mobileMenuPopover");
+  const mobileMenuStatus = document.getElementById("mobileMenuStatus");
+  const mobileReloadBtn = document.getElementById("mobileReloadBtn");
+  const mobileEndBtn = document.getElementById("mobileEndBtn");
   const revisionsWrap = document.getElementById("revisionsWrap");
   const revisionsBtn = document.getElementById("revisionsBtn");
   const revisionsPopover = document.getElementById("revisionsPopover");
@@ -78,6 +92,8 @@
   let unreadWhileCollapsed = 0;
   let seenAgentCount = 0;
   let sidebarCollapsed = false;
+  let mobileSheetOpen = false;
+  let currentPresenceLabel = "No agent listening";
   let revisionsData = [];
   let selectedRevisionId = "";
   let revealIndex = 0;
@@ -499,6 +515,81 @@
     });
   }
 
+  function isMobileViewport(){
+    return typeof window.matchMedia === "function" && window.matchMedia(MOBILE_BREAKPOINT_QUERY).matches;
+  }
+
+  function isConversationHidden(){
+    return isMobileViewport() ? !mobileSheetOpen : sidebarCollapsed;
+  }
+
+  function updateMobileDock(){
+    if(!mobileDock) return;
+    const totalBadge = queued.length + unreadWhileCollapsed;
+    if(mobileDockBadge){
+      if(totalBadge > 0){
+        mobileDockBadge.textContent = String(totalBadge);
+        mobileDockBadge.hidden = false;
+      } else {
+        mobileDockBadge.hidden = true;
+      }
+    }
+    if(mobileDockSummary){
+      const parts = [];
+      if(queued.length > 0){
+        parts.push(queued.length + " queued");
+      }
+      if(unreadWhileCollapsed > 0){
+        parts.push(unreadWhileCollapsed === 1 ? "New reply" : (unreadWhileCollapsed + " new replies"));
+      }
+      if(parts.length === 0){
+        if(chatEntries.length > 0){
+          parts.push(chatEntries.length === 1 ? "1 message" : (chatEntries.length + " messages"));
+        } else {
+          parts.push("No messages yet");
+        }
+      }
+      if(currentPresenceLabel && currentPresenceLabel !== "No agent listening"){
+        parts.push(currentPresenceLabel);
+      }
+      mobileDockSummary.textContent = parts.join(" · ");
+    }
+  }
+
+  function setMobileSheetOpen(open, skipSave){
+    mobileSheetOpen = !!open;
+    document.body.classList.toggle("mobile-sheet-open", mobileSheetOpen);
+    if(mobileDock) mobileDock.setAttribute("aria-expanded", mobileSheetOpen ? "true" : "false");
+    if(sheetBackdrop) sheetBackdrop.setAttribute("aria-hidden", mobileSheetOpen ? "false" : "true");
+    if(mobileSheetOpen){
+      unreadWhileCollapsed = 0;
+      closeMobileMenu();
+      setTimeout(() => {
+        if(conversationScroll) conversationScroll.scrollTop = conversationScroll.scrollHeight;
+      }, 40);
+    }
+    if(!skipSave){
+      try { sessionStorage.setItem(MOBILE_SHEET_STORAGE_KEY, mobileSheetOpen ? "1" : "0"); } catch {}
+    }
+    updateSidebarBadge();
+    updateMobileDock();
+  }
+
+  function restoreMobileSheetState(){
+    try {
+      const saved = sessionStorage.getItem(MOBILE_SHEET_STORAGE_KEY);
+      setMobileSheetOpen(saved === "1", true);
+    } catch {
+      setMobileSheetOpen(false, true);
+    }
+  }
+
+  function closeMobileMenu(){
+    if(!mobileMenuPopover) return;
+    mobileMenuPopover.hidden = true;
+    if(mobileMenuBtn) mobileMenuBtn.setAttribute("aria-expanded", "false");
+  }
+
   function updateSidebarBadge(){
     const total = queued.length + unreadWhileCollapsed;
     if(sidebarCollapsed && total > 0){
@@ -507,6 +598,7 @@
     } else {
       sidebarBadge.hidden = true;
     }
+    updateMobileDock();
   }
 
   function updateSendButtonLabel(){
@@ -548,20 +640,24 @@
     presenceBadge.classList.remove("presence-listening", "presence-working", "presence-idle", "presence-disconnected");
     if(state === "listening"){
       presenceBadge.classList.add("presence-listening");
-      presenceText.textContent = "Agent listening";
+      currentPresenceLabel = "Agent listening";
     } else if(state === "working"){
       presenceBadge.classList.add("presence-working");
-      presenceText.textContent = "Agent working";
+      currentPresenceLabel = "Agent working";
     } else if(state === "reconnecting"){
       presenceBadge.classList.add("presence-disconnected");
-      presenceText.textContent = "Reconnecting...";
+      currentPresenceLabel = "Reconnecting...";
     } else if(state === "disconnected"){
       presenceBadge.classList.add("presence-disconnected");
-      presenceText.textContent = "Disconnected";
+      currentPresenceLabel = "Disconnected";
     } else {
       presenceBadge.classList.add("presence-idle");
-      presenceText.textContent = "No agent listening";
+      currentPresenceLabel = "No agent listening";
     }
+    presenceText.textContent = currentPresenceLabel;
+    presenceBadge.title = currentPresenceLabel;
+    if(mobileMenuStatus) mobileMenuStatus.textContent = currentPresenceLabel;
+    updateMobileDock();
   }
 
   function escapeHTML(str){
@@ -844,13 +940,14 @@
       if(!hydratedChat){
         seenAgentCount = agentCount;
         hydratedChat = true;
-      } else if(sidebarCollapsed && agentCount > seenAgentCount){
+      } else if(isConversationHidden() && agentCount > seenAgentCount){
         unreadWhileCollapsed += (agentCount - seenAgentCount);
         updateSidebarBadge();
         seenAgentCount = agentCount;
       } else {
         seenAgentCount = agentCount;
       }
+      updateMobileDock();
     }
 
     syncEmptyState();
@@ -1020,6 +1117,10 @@
     }
     endOnlyBtn.textContent = "End Session";
     endOnlyBtn.classList.remove("danger-confirm");
+    if(mobileEndBtn){
+      mobileEndBtn.textContent = "End Session";
+      mobileEndBtn.classList.remove("danger-confirm");
+    }
   }
 
   function markSessionEnded(message){
@@ -1027,6 +1128,8 @@
     annotate = false;
     sending = false;
     resetEndConfirm();
+    closeMobileMenu();
+    setMobileSheetOpen(false, true);
     stopChatPoll();
     clearDraftState();
     clearAttachmentList(composerAttState);
@@ -1037,7 +1140,7 @@
     annotateBtn.setAttribute("aria-pressed", "false");
     annotateBtn.textContent = "Annotate";
     postToFrame({type: "interplan:setAnnotate", annotate: false});
-    for(const id of ["annotate", "reload", "send", "end", "endOnly", "queueAnnotation", "revisionsBtn", "revealRevision", "composerAttachBtn", "modalAttachBtn"]){
+    for(const id of ["annotate", "reload", "send", "end", "endOnly", "queueAnnotation", "revisionsBtn", "revealRevision", "composerAttachBtn", "modalAttachBtn", "mobileMenuBtn", "mobileReloadBtn", "mobileEndBtn", "mobileDock"]){
       const el = document.getElementById(id);
       if(el) el.disabled = true;
     }
@@ -1055,6 +1158,9 @@
 
   function scrollArtifactToSelector(selector){
     if(!selector) return;
+    if(isMobileViewport() && mobileSheetOpen){
+      setMobileSheetOpen(false);
+    }
     postToFrame({type: "interplan:flashSelector", selector: selector});
   }
 
@@ -1735,38 +1841,49 @@
     }
   }
 
-  annotateBtn.title = "Toggle annotate mode (" + MOD_KEY + "I)";
-  annotateBtn.onclick = () => setAnnotate(!annotate, true);
-  toggleSidebarBtn.onclick = () => applySidebarState(!sidebarCollapsed);
-  revisionsBtn.onclick = () => {
-    const nextHidden = !revisionsPopover.hidden;
-    revisionsPopover.hidden = nextHidden;
-    revisionsBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
-  };
-  revealRevisionBtn.onclick = () => triggerRevisionReveal();
-  document.addEventListener("click", event => {
-    if(!revisionsPopover.hidden && !revisionsWrap.contains(event.target)){
-      revisionsPopover.hidden = true;
-      revisionsBtn.setAttribute("aria-expanded", "false");
+  function bindSheetSwipeGestures(){
+    if(mobileDock){
+      let dockStartY = null;
+      mobileDock.addEventListener("touchstart", ev => {
+        if(ev.touches && ev.touches.length === 1) dockStartY = ev.touches[0].clientY;
+      }, {passive: true});
+      mobileDock.addEventListener("touchend", ev => {
+        if(dockStartY === null || !ev.changedTouches || !ev.changedTouches.length) return;
+        const dy = ev.changedTouches[0].clientY - dockStartY;
+        dockStartY = null;
+        if(dy < -28 && !sessionEnded) setMobileSheetOpen(true);
+      }, {passive: true});
     }
-    if(endConfirmPending && event.target !== endOnlyBtn){
-      resetEndConfirm();
+    if(sheetDragHandle){
+      let handleStartY = null;
+      sheetDragHandle.addEventListener("touchstart", ev => {
+        if(ev.touches && ev.touches.length === 1) handleStartY = ev.touches[0].clientY;
+      }, {passive: true});
+      sheetDragHandle.addEventListener("touchend", ev => {
+        if(handleStartY === null || !ev.changedTouches || !ev.changedTouches.length) return;
+        const dy = ev.changedTouches[0].clientY - handleStartY;
+        handleStartY = null;
+        if(dy > 40) setMobileSheetOpen(false);
+      }, {passive: true});
     }
-  });
-  reloadBtn.onclick = () => reloadArtifactFrame({force: true});
-  sendBtn.onclick = () => send(false);
-  endBtn.onclick = () => send(true);
-  endOnlyBtn.onclick = async () => {
+  }
+
+  async function handleEndSessionClick(){
     if(sessionEnded) return;
     if(hasUnsentContent() && !endConfirmPending){
       endConfirmPending = true;
       endOnlyBtn.textContent = "Discard & End?";
       endOnlyBtn.classList.add("danger-confirm");
+      if(mobileEndBtn){
+        mobileEndBtn.textContent = "Discard & End?";
+        mobileEndBtn.classList.add("danger-confirm");
+      }
       statusEl.textContent = "Unsent feedback will be discarded. Click \"Discard & End?\" again to confirm, or click Send & End.";
       endConfirmTimer = setTimeout(resetEndConfirm, 5000);
       return;
     }
     resetEndConfirm();
+    closeMobileMenu();
     try {
       const res = await fetch("/api/" + key + "/end", {method: "POST", headers: apiHeaders()});
       if(res.ok || res.status === 409) markSessionEnded("Session ended.");
@@ -1774,7 +1891,52 @@
     } catch {
       statusEl.textContent = "End failed.";
     }
+  }
+
+  annotateBtn.title = "Toggle annotate mode (" + MOD_KEY + "I)";
+  annotateBtn.onclick = () => setAnnotate(!annotate, true);
+  toggleSidebarBtn.onclick = () => applySidebarState(!sidebarCollapsed);
+  if(mobileDock) mobileDock.onclick = () => { if(!sessionEnded) setMobileSheetOpen(true); };
+  if(closeMobileSheetBtn) closeMobileSheetBtn.onclick = () => setMobileSheetOpen(false);
+  if(sheetBackdrop) sheetBackdrop.onclick = () => setMobileSheetOpen(false);
+  if(mobileMenuBtn) mobileMenuBtn.onclick = () => {
+    if(!mobileMenuPopover) return;
+    const nextHidden = !mobileMenuPopover.hidden;
+    mobileMenuPopover.hidden = nextHidden;
+    mobileMenuBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+    if(!nextHidden && !revisionsPopover.hidden){
+      revisionsPopover.hidden = true;
+      revisionsBtn.setAttribute("aria-expanded", "false");
+    }
   };
+  if(mobileReloadBtn) mobileReloadBtn.onclick = () => {
+    closeMobileMenu();
+    reloadArtifactFrame({force: true});
+  };
+  if(mobileEndBtn) mobileEndBtn.onclick = () => handleEndSessionClick();
+  revisionsBtn.onclick = () => {
+    const nextHidden = !revisionsPopover.hidden;
+    revisionsPopover.hidden = nextHidden;
+    revisionsBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+    if(!nextHidden) closeMobileMenu();
+  };
+  revealRevisionBtn.onclick = () => triggerRevisionReveal();
+  document.addEventListener("click", event => {
+    if(!revisionsPopover.hidden && !revisionsWrap.contains(event.target)){
+      revisionsPopover.hidden = true;
+      revisionsBtn.setAttribute("aria-expanded", "false");
+    }
+    if(mobileMenuPopover && !mobileMenuPopover.hidden && mobileMenuWrap && !mobileMenuWrap.contains(event.target)){
+      closeMobileMenu();
+    }
+    if(endConfirmPending && event.target !== endOnlyBtn && event.target !== mobileEndBtn){
+      resetEndConfirm();
+    }
+  });
+  reloadBtn.onclick = () => reloadArtifactFrame({force: true});
+  sendBtn.onclick = () => send(false);
+  endBtn.onclick = () => send(true);
+  endOnlyBtn.onclick = () => handleEndSessionClick();
   document.getElementById("cancelAnnotation").onclick = closeAnnotation;
   document.getElementById("queueAnnotation").onclick = () => queueCurrentAnnotation();
 
@@ -1833,6 +1995,10 @@
         resetEndConfirm();
         return;
       }
+      if(mobileMenuPopover && !mobileMenuPopover.hidden){
+        closeMobileMenu();
+        return;
+      }
       if(!revisionsPopover.hidden){
         revisionsPopover.hidden = true;
         revisionsBtn.setAttribute("aria-expanded", "false");
@@ -1844,11 +2010,17 @@
         } else {
           modalHint.textContent = "Draft preserved — clear text/images or click Cancel to discard.";
         }
+        return;
+      }
+      if(isMobileViewport() && mobileSheetOpen){
+        setMobileSheetOpen(false);
       }
     }
   }, true);
 
+  bindSheetSwipeGestures();
   restoreSidebarState();
+  restoreMobileSheetState();
   restoreDraftState();
   renderAttachmentStrip(composerAttState);
   renderAttachmentStrip(modalAttState);
