@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 
 	toon "github.com/toon-format/toon-go"
@@ -22,6 +21,6 @@ func writeOutput(w io.Writer, value any, asJSON bool) error {
 	if len(data) == 0 || data[len(data)-1] != '\n' {
 		data = append(data, '\n')
 	}
-	_, err = fmt.Fprint(w, string(data))
+	_, err = w.Write(data)
 	return err
 }

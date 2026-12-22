@@ -10,12 +10,12 @@ var builtinPlaybooks = []protocol.Playbook{
 	{
 		ID:      "diagram",
 		Title:   "Diagram Artifact",
-		Purpose: "Architecture, flows, state machines, Mermaid and node annotation guidance.",
+		Purpose: "Architecture, flows, state machines, Mermaid and SVG node annotation guidance.",
 		UseWhen: "Visualizing architectures, data flows, state machines, or sequence diagrams.",
 		Checks: []protocol.PlaybookCheck{
-			{ID: "structure", Instruction: "Use clear nodes and directional relationships."},
+			{ID: "structure", Instruction: "Use clear nodes and directional relationships in Mermaid or inline SVG diagrams."},
 			{ID: "labels", Instruction: "Use stable node IDs and human-readable labels."},
-			{ID: "review", Instruction: "Add data-interplan-diagram=\"<id>\" to Mermaid or diagram containers."},
+			{ID: "anchors", Instruction: "Add data-review-id=\"<id>\" to Mermaid or SVG diagram containers for stable element annotations."},
 			{ID: "legibility", Instruction: "Keep diagram text legible at 100% zoom without clipping."},
 		},
 	},
@@ -73,10 +73,11 @@ var builtinPlaybooks = []protocol.Playbook{
 		Purpose: "Forms, reversible choices, and explicit decision controls for structured feedback.",
 		UseWhen: "Collecting structured answers, preferences, approvals, or parameter choices.",
 		Checks: []protocol.PlaybookCheck{
+			{ID: "explore", Instruction: "Set data-interplan-annotate=\"off\" on <html> so interactive form controls work immediately in Explore mode."},
 			{ID: "labels", Instruction: "Use labels (<label>, aria-label, or placeholder) for every control."},
 			{ID: "keys", Instruction: "Add stable name or data-interplan-queue-key attributes for deduplicated delivery."},
 			{ID: "questions", Instruction: "Use data-interplan-question=\"<key>\" for reversible choices where only the latest value should be sent."},
-			{ID: "actions", Instruction: "Use data-interplan-action=\"<id>\" (with optional data-interplan-prompt) for explicit decision buttons."},
+			{ID: "actions", Instruction: "Use data-interplan-action=\"<id>\" (with optional data-interplan-prompt or data-interplan-send=\"true\") for explicit decision buttons."},
 		},
 	},
 	{

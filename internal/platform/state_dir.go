@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+
+	"github.com/markthebault/interplan/internal/protocol"
 )
 
 func StateFile() (string, error) {
@@ -37,4 +40,15 @@ func StateFile() (string, error) {
 		dir = filepath.Join(dir, "interplan")
 	}
 	return filepath.Join(dir, "state.json"), nil
+}
+
+// ServerMetaPath returns the metadata file path for the given state file and port.
+// The default port uses server.json; custom ports use server-<port>.json so
+// concurrent servers on different ports do not overwrite each other's tokens.
+func ServerMetaPath(stateFile string, port int) string {
+	dir := filepath.Dir(stateFile)
+	if port <= 0 || port == protocol.DefaultPort {
+		return filepath.Join(dir, "server.json")
+	}
+	return filepath.Join(dir, "server-"+strconv.Itoa(port)+".json")
 }

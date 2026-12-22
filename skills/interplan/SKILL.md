@@ -5,7 +5,7 @@ description: Use Interplan for browser-reviewable local HTML artifacts when an a
 
 # Interplan Review
 
-Use Interplan to present a local HTML artifact in a browser, collect visual/text/table/form annotations, reply in the unified Conversation panel, and iterate until the user ends the session.
+Use Interplan to present a local HTML artifact in a browser, collect visual/text/table/form annotations and image attachments, reply in the unified Conversation panel, and iterate until the user ends the session.
 
 Discover all commands and flags directly from the CLI:
 
@@ -27,27 +27,28 @@ interplan playbook <id>       # diagram | table | comparison | plan | code | inp
 
 Use `--json` on any command if JSON is easier to parse than the default TOON output.
 
+Place standalone review artifacts in a **dedicated temp directory** (`mktemp -d`, e.g. `"$(mktemp -d)/plan.html"`) instead of bare `/tmp/` so relative sibling assets stay isolated and unrelated files in `/tmp` are never in the artifact root directory.
+
 Opt-in artifact hooks supported by the browser review UI:
 - `data-interplan-revisions` + `data-interplan-revision="<id>"`: populate the browser **Revisions** legend popover (up to 6 entries).
 - `data-interplan-annotate="off"` on `<html>`: start in Explore mode for interactive artifacts.
 - `data-interplan-action="<id>"` (with optional `data-interplan-prompt`): turn buttons into one-click structured decisions.
 - `data-interplan-question="<key>"` / `data-interplan-queue-key="<key>"`: deduplicate reversible form inputs so only the latest choice is sent.
-- `data-interplan-diagram="<id>"`: identify Mermaid or diagram containers.
 
 ## Core Review Loop
 
-1. Write a standalone `.html` artifact (following `interplan design` and the matching `interplan playbook <id>`).
+1. Create a dedicated directory (`dir="$(mktemp -d)"`) and write a standalone `.html` artifact inside it (following `interplan design` and the matching `interplan playbook <id>`).
 2. Open the review session:
 
 ```sh
-interplan /absolute/path/to/artifact.html
+interplan "$dir/artifact.html"
 ```
 
-   Pass `--expose-external` when a remote device on the LAN needs to review (binds to `0.0.0.0` and returns a LAN URL). Share the printed URL if the browser does not open automatically.
+   Pass `--expose-external` only when a remote device on a **trusted private network or VPN** (such as Tailscale or a trusted LAN—never untrusted or public Wi-Fi) needs to review; it binds `0.0.0.0` and returns a LAN URL. Share the printed URL if the browser does not open automatically.
 3. **Start polling immediately** without asking the user to confirm they are ready:
 
 ```sh
-interplan poll /absolute/path/to/artifact.html
+interplan poll "$dir/artifact.html"
 ```
 
    Polling blocks until the user submits feedback (**Send** or **Send & End**), the session ends, or `--timeout-ms` elapses.
@@ -57,15 +58,15 @@ interplan poll /absolute/path/to/artifact.html
 5. Reply to the user in the browser Conversation panel (marks user messages `Done`):
    - Standalone reply (without blocking):
      ```sh
-     interplan reply /absolute/path/to/artifact.html --agent-reply "Updated layout and card contrast."
+     interplan reply "$dir/artifact.html" --agent-reply "Updated layout and card contrast."
      ```
    - Or send a reply and immediately resume polling:
      ```sh
-     interplan poll /absolute/path/to/artifact.html --agent-reply "Updated layout; ready for another look."
+     interplan poll "$dir/artifact.html" --agent-reply "Updated layout; ready for another look."
      ```
    - For multi-line Markdown replies, use `--agent-reply-file <path>` or `-` for stdin (mutually exclusive with `--agent-reply`):
      ```sh
-     interplan reply /absolute/path/to/artifact.html --agent-reply-file - <<'MD'
+     interplan reply "$dir/artifact.html" --agent-reply-file - <<'MD'
      ## Changes applied
      - Tightened the table column widths
      - Tagged round-2 edits in the Revisions legend
@@ -81,7 +82,9 @@ Key fields in `poll` output:
 - `tag: message`: general comment from the Conversation composer.
 - `tag: element`: clicked element annotation (`selector`, `text`, and `target.table_row` / `target.table_column` when inside a table cell).
 - `tag: text`: selected-text annotation (`text` quote + `target.context` + `selector`).
-- `tag: input` / `choice` / `action`: structured values from native form controls or `data-interplan-action` buttons.
+- `tag: input`: modified text, textarea, or select values from native form controls (only changed controls are sent).
+- `tag: choice`: modified radio or checkbox group selections from native form controls.
+- `tag: action`: one-click decision from a `data-interplan-action` button.
 - `attachments`: optional uploaded reference images (`path`, `mime_type`, `width`, `height`, `bytes`) — open `path` directly to inspect user screenshots.
 - `dom_snapshot`: compact snapshot of visible headings, landmarks, and annotated anchors.
 
@@ -91,10 +94,11 @@ Single-listener guard:
 
 ## Ending & Server Lifecycle
 
-- End a session from the agent side: `interplan end /absolute/path/to/artifact.html`
+- List sessions: `interplan list`
+- End a session from the agent side: `interplan end "$dir/artifact.html"`
 - Stop the background local server cleanly: `interplan stop` (or `interplan stop --port <port>`)
-- Default port is `37917` (override via `--port` or `INTERPLAN_PORT`). The server writes `server.json` next to `state.json` and auto-shuts down after idle timeout (`INTERPLAN_IDLE_TIMEOUT`, default `30m`, `0`/`off` to disable).
+- Default port is `37917` (override via `--port` or `INTERPLAN_PORT`). The server binds loopback by default, writes per-port metadata (`server.json` or `server-<port>.json`) with `X-Interplan-Token` next to `state.json`, and auto-shuts down after idle timeout (`INTERPLAN_IDLE_TIMEOUT`, default `30m`, `0`/`off` to disable).
 
 ## Manual Demo Scripts
 
-For human UI testing (not normal agent review loops), `./scripts/manual-complex-demo.sh` opens the browser without polling so a developer can interact manually and then run `interplan poll` separately.
+For human UI testing (not normal agent review loops), `./scripts/manual-complex-demo.sh` creates a private temp directory, opens the browser without polling so a developer can interact manually, and prints the exact `interplan poll` command to run separately.

@@ -105,11 +105,14 @@ type ChatEntry struct {
 	DoneAt      *time.Time     `json:"done_at,omitempty"`
 }
 
+const DefaultPort = 37917
+
 type ChatResponse struct {
-	Chat         []ChatEntry `json:"chat"`
-	Presence     string      `json:"presence"`
-	SessionEnded bool        `json:"session_ended"`
-	EndedBy      string      `json:"ended_by,omitempty"`
+	Chat            []ChatEntry `json:"chat"`
+	Presence        string      `json:"presence"`
+	SessionEnded    bool        `json:"session_ended"`
+	EndedBy         string      `json:"ended_by,omitempty"`
+	ArtifactVersion string      `json:"artifact_version,omitempty"`
 }
 
 type ErrorResponse struct {

@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/markthebault/interplan/internal/protocol"
-	"github.com/markthebault/interplan/internal/session"
 )
 
 const (
@@ -39,6 +38,7 @@ var (
 
 	validAttachmentFilename = regexp.MustCompile(`^[a-f0-9]{16,64}\.(png|jpg|webp|gif)$`)
 	validAttachmentID       = regexp.MustCompile(`^[a-f0-9]{16,64}$`)
+	validSessionKey         = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
 type attachmentStore struct {
@@ -64,9 +64,20 @@ func newAttachmentStore(statePath string) *attachmentStore {
 	}
 }
 
-func (a *attachmentStore) save(sessionKey, filename string, data []byte) (protocol.Attachment, error) {
+func (a *attachmentStore) sessionDir(sessionKey string) (string, error) {
 	if a == nil || a.dir == "" {
-		return protocol.Attachment{}, fmt.Errorf("attachment storage is not configured")
+		return "", fmt.Errorf("attachment storage is not configured")
+	}
+	if !validSessionKey.MatchString(sessionKey) {
+		return "", os.ErrInvalid
+	}
+	return filepath.Join(a.dir, sessionKey), nil
+}
+
+func (a *attachmentStore) save(sessionKey, filename string, data []byte) (protocol.Attachment, error) {
+	sessDir, err := a.sessionDir(sessionKey)
+	if err != nil {
+		return protocol.Attachment{}, err
 	}
 	if len(data) == 0 {
 		return protocol.Attachment{}, fmt.Errorf("image payload is empty")
@@ -87,22 +98,21 @@ func (a *attachmentStore) save(sessionKey, filename string, data []byte) (protoc
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if err := os.MkdirAll(a.dir, 0o700); err != nil {
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
 		return protocol.Attachment{}, err
 	}
-	fullPath := filepath.Join(a.dir, storedName)
+	fullPath := filepath.Join(sessDir, storedName)
 	if _, err := os.Stat(fullPath); errors.Is(err, os.ErrNotExist) {
 		a.enforceDiskCapLocked(int64(len(data)))
-		tmp := fullPath + ".tmp"
-		if err := os.WriteFile(tmp, data, 0o600); err != nil {
-			return protocol.Attachment{}, err
-		}
-		if err := os.Rename(tmp, fullPath); err != nil {
-			_ = os.Remove(tmp)
+		if err := atomicWriteFile(fullPath, data, 0o600); err != nil {
 			return protocol.Attachment{}, err
 		}
 	} else if err != nil {
 		return protocol.Attachment{}, err
+	} else {
+		// Touch mtime on dedup hit so LRU eviction treats it as recently used.
+		now := time.Now()
+		_ = os.Chtimes(fullPath, now, now)
 	}
 
 	absPath, err := filepath.Abs(fullPath)
@@ -123,16 +133,17 @@ func (a *attachmentStore) save(sessionKey, filename string, data []byte) (protoc
 	}, nil
 }
 
-func (a *attachmentStore) resolveFilename(filename string) (string, string, error) {
-	if a == nil || a.dir == "" {
+func (a *attachmentStore) resolveFilename(sessionKey, filename string) (string, string, error) {
+	sessDir, err := a.sessionDir(sessionKey)
+	if err != nil {
 		return "", "", os.ErrNotExist
 	}
 	if !validAttachmentFilename.MatchString(filename) {
 		return "", "", os.ErrInvalid
 	}
-	fullPath := filepath.Join(a.dir, filename)
+	fullPath := filepath.Join(sessDir, filename)
 	info, err := os.Stat(fullPath)
-	if err != nil || info.IsDir() {
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
 		return "", "", os.ErrNotExist
 	}
 	ext := strings.ToLower(filepath.Ext(filename))
@@ -140,7 +151,8 @@ func (a *attachmentStore) resolveFilename(filename string) (string, string, erro
 }
 
 // canonicalizePrompts verifies and re-resolves every attachment referenced in prompts
-// against the server's attachment directory so clients cannot spoof arbitrary paths.
+// against the session's attachment directory so clients cannot spoof arbitrary paths
+// or reference another session's attachments.
 func (a *attachmentStore) canonicalizePrompts(sessionKey string, prompts []protocol.Prompt) error {
 	for i := range prompts {
 		atts := prompts[i].Attachments
@@ -172,22 +184,19 @@ func (a *attachmentStore) canonicalizePrompts(sessionKey string, prompts []proto
 }
 
 func (a *attachmentStore) lookupByID(sessionKey, id, filename string) (protocol.Attachment, error) {
-	if a == nil || a.dir == "" || !validAttachmentID.MatchString(id) {
+	sessDir, err := a.sessionDir(sessionKey)
+	if err != nil || !validAttachmentID.MatchString(id) {
 		return protocol.Attachment{}, errAttachmentNotFound
 	}
 	for _, ext := range []string{".png", ".jpg", ".webp", ".gif"} {
 		storedName := id + ext
-		fullPath := filepath.Join(a.dir, storedName)
+		fullPath := filepath.Join(sessDir, storedName)
 		info, err := os.Stat(fullPath)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		data, err := os.ReadFile(fullPath)
-		if err != nil {
+		if err != nil || info.IsDir() || !info.Mode().IsRegular() {
 			continue
 		}
 		mimeType := mimeForExt(ext)
-		w, h := decodeImageDimensions(data, mimeType)
+		w, h := decodeImageDimensionsFromFile(fullPath, mimeType)
 		absPath, err := filepath.Abs(fullPath)
 		if err != nil {
 			absPath = fullPath
@@ -210,10 +219,6 @@ func (a *attachmentStore) enforceDiskCapLocked(incomingBytes int64) {
 	if a.maxDiskBytes <= 0 {
 		return
 	}
-	entries, err := os.ReadDir(a.dir)
-	if err != nil {
-		return
-	}
 	type fileEntry struct {
 		path    string
 		size    int64
@@ -221,21 +226,28 @@ func (a *attachmentStore) enforceDiskCapLocked(incomingBytes int64) {
 	}
 	var files []fileEntry
 	var total int64
-	for _, entry := range entries {
-		if entry.IsDir() || strings.HasSuffix(entry.Name(), ".tmp") {
-			continue
+
+	_ = filepath.WalkDir(a.dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
 		}
-		info, err := entry.Info()
+		name := d.Name()
+		if strings.HasPrefix(name, ".tmp-") || strings.HasSuffix(name, ".tmp") {
+			return nil
+		}
+		info, err := d.Info()
 		if err != nil {
-			continue
+			return nil
 		}
 		total += info.Size()
 		files = append(files, fileEntry{
-			path:    filepath.Join(a.dir, entry.Name()),
+			path:    path,
 			size:    info.Size(),
 			modTime: info.ModTime(),
 		})
-	}
+		return nil
+	})
+
 	if total+incomingBytes <= a.maxDiskBytes {
 		return
 	}
@@ -295,8 +307,29 @@ func decodeImageDimensions(data []byte, mimeType string) (int, int) {
 	return cfg.Width, cfg.Height
 }
 
+func decodeImageDimensionsFromFile(path, mimeType string) (int, int) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	if mimeType == "image/webp" {
+		var hdr [30]byte
+		n, err := io.ReadFull(f, hdr[:])
+		if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+			return 0, 0
+		}
+		return decodeWebPDimensions(hdr[:n])
+	}
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
 func decodeWebPDimensions(data []byte) (int, int) {
-	if len(data) < 30 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
+	if len(data) < 25 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
 		return 0, 0
 	}
 	chunk := string(data[12:16])
@@ -305,8 +338,8 @@ func decodeWebPDimensions(data []byte) (int, int) {
 		if len(data) < 30 {
 			return 0, 0
 		}
-		w := 1 + int(data[24]) | int(data[25])<<8 | int(data[26])<<16
-		h := 1 + int(data[27]) | int(data[28])<<8 | int(data[29])<<16
+		w := 1 + (int(data[24]) | int(data[25])<<8 | int(data[26])<<16)
+		h := 1 + (int(data[27]) | int(data[28])<<8 | int(data[29])<<16)
 		return w, h
 	case "VP8 ":
 		if len(data) < 30 || data[23] != 0x9d || data[24] != 0x01 || data[25] != 0x2a {
@@ -339,134 +372,93 @@ func sanitizeAttachmentFilename(raw, fallback string) string {
 	return base
 }
 
-func attachmentRoute(path string) (key, filename string, ok bool) {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) == 3 && parts[0] == "api" && parts[2] == "attachments" && parts[1] != "" {
-		return parts[1], "", true
-	}
-	if len(parts) == 4 && parts[0] == "api" && parts[2] == "attachments" && parts[1] != "" && parts[3] != "" {
-		return parts[1], parts[3], true
-	}
-	return "", "", false
-}
-
-func handleUploadAttachment(w http.ResponseWriter, r *http.Request, store *session.Store, attachments *attachmentStore, key string) {
-	sess, err := store.GetByKey(key)
-	if errors.Is(err, os.ErrNotExist) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	sess, ok := s.loadAuthorizedSession(w, r, key)
+	if !ok {
 		return
 	}
 	if sess.Status == "ended" {
-		writeJSON(w, http.StatusConflict, protocol.ErrorResponse{
-			Error:   "session_ended",
-			Code:    "SESSION_ENDED",
-			Message: "Session has already ended.",
-		})
+		writeAPIError(w, http.StatusConflict, "session_ended", "SESSION_ENDED", "Session has already ended.")
 		return
 	}
 
-	maxBody := attachments.maxFileBytes + (1 << 20)
+	maxBody := s.attachments.maxFileBytes + (1 << 20)
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 
 	var data []byte
 	var filename string
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(attachments.maxFileBytes + (256 << 10)); err != nil {
+		if err := r.ParseMultipartForm(s.attachments.maxFileBytes + (256 << 10)); err != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
-				writeJSON(w, http.StatusRequestEntityTooLarge, protocol.ErrorResponse{
-					Error:   "attachment_too_large",
-					Code:    "ATTACHMENT_TOO_LARGE",
-					Message: fmt.Sprintf("Image exceeds %d MB limit.", attachments.maxFileBytes>>20),
-				})
+				writeAPIError(w, http.StatusRequestEntityTooLarge, "attachment_too_large", "ATTACHMENT_TOO_LARGE",
+					fmt.Sprintf("Image exceeds %d MB limit.", s.attachments.maxFileBytes>>20))
 				return
 			}
-			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{
-				Error:   "invalid_upload",
-				Code:    "INVALID_UPLOAD",
-				Message: "Could not read multipart image upload.",
-			})
+			writeAPIError(w, http.StatusBadRequest, "invalid_upload", "INVALID_UPLOAD", "Could not read multipart image upload.")
 			return
 		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
 		file, header, err := r.FormFile("file")
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{
-				Error:   "missing_file",
-				Code:    "MISSING_FILE",
-				Message: "Expected multipart field \"file\".",
-			})
+			writeAPIError(w, http.StatusBadRequest, "missing_file", "MISSING_FILE", `Expected multipart field "file".`)
 			return
 		}
 		defer file.Close()
 		if header != nil {
 			filename = header.Filename
 		}
-		data, err = io.ReadAll(io.LimitReader(file, attachments.maxFileBytes+1))
+		data, err = io.ReadAll(io.LimitReader(file, s.attachments.maxFileBytes+1))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, http.StatusBadRequest, "invalid_upload", "INVALID_UPLOAD", err.Error())
 			return
 		}
 	} else {
 		filename = r.Header.Get("X-Filename")
-		data, err = io.ReadAll(io.LimitReader(r.Body, attachments.maxFileBytes+1))
+		var err error
+		data, err = io.ReadAll(io.LimitReader(r.Body, s.attachments.maxFileBytes+1))
 		if err != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
-				writeJSON(w, http.StatusRequestEntityTooLarge, protocol.ErrorResponse{
-					Error:   "attachment_too_large",
-					Code:    "ATTACHMENT_TOO_LARGE",
-					Message: fmt.Sprintf("Image exceeds %d MB limit.", attachments.maxFileBytes>>20),
-				})
+				writeAPIError(w, http.StatusRequestEntityTooLarge, "attachment_too_large", "ATTACHMENT_TOO_LARGE",
+					fmt.Sprintf("Image exceeds %d MB limit.", s.attachments.maxFileBytes>>20))
 				return
 			}
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, http.StatusBadRequest, "invalid_upload", "INVALID_UPLOAD", err.Error())
 			return
 		}
 	}
 
-	att, err := attachments.save(key, filename, data)
+	att, err := s.attachments.save(key, filename, data)
 	if err != nil {
 		switch {
 		case errors.Is(err, errAttachmentTooLarge):
-			writeJSON(w, http.StatusRequestEntityTooLarge, protocol.ErrorResponse{
-				Error:   "attachment_too_large",
-				Code:    "ATTACHMENT_TOO_LARGE",
-				Message: err.Error(),
-			})
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "attachment_too_large", "ATTACHMENT_TOO_LARGE", err.Error())
 		case errors.Is(err, errUnsupportedImage):
-			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{
-				Error:   "unsupported_image",
-				Code:    "UNSUPPORTED_IMAGE",
-				Message: err.Error(),
-			})
+			writeAPIError(w, http.StatusBadRequest, "unsupported_image", "UNSUPPORTED_IMAGE", err.Error())
 		default:
-			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{
-				Error:   "attachment_error",
-				Code:    "ATTACHMENT_ERROR",
-				Message: err.Error(),
-			})
+			writeAPIError(w, http.StatusBadRequest, "attachment_error", "ATTACHMENT_ERROR", err.Error())
 		}
 		return
 	}
 	writeJSON(w, http.StatusOK, att)
 }
 
-func handleGetAttachment(w http.ResponseWriter, r *http.Request, store *session.Store, attachments *attachmentStore, key, filename string) {
-	if _, err := store.GetByKey(key); errors.Is(err, os.ErrNotExist) {
-		http.NotFound(w, r)
-		return
-	} else if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	filename := r.PathValue("filename")
+	if _, ok := s.loadAuthorizedSession(w, r, key); !ok {
 		return
 	}
-	fullPath, mimeType, err := attachments.resolveFilename(filename)
+	fullPath, mimeType, err := s.attachments.resolveFilename(key, filename)
 	if errors.Is(err, os.ErrInvalid) {
-		http.Error(w, "invalid attachment name", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid_attachment", "INVALID_ATTACHMENT", "Invalid attachment filename.")
 		return
 	}
 	if err != nil {
@@ -475,6 +467,7 @@ func handleGetAttachment(w http.ResponseWriter, r *http.Request, store *session.
 	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeFile(w, r, fullPath)
 }

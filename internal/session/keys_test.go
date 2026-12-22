@@ -23,4 +23,10 @@ func TestURLForHost(t *testing.T) {
 	if got := URLForHost("abc123", "", 49001); got != "http://127.0.0.1:49001/session/abc123" {
 		t.Fatalf("URLForHost default = %q", got)
 	}
+	if got := URLForHost("abc123", "::1", 37917); got != "http://[::1]:37917/session/abc123" {
+		t.Fatalf("URLForHost IPv6 = %q", got)
+	}
+	if got := URLForHost("abc123", "[::1]", 37917); got != "http://[::1]:37917/session/abc123" {
+		t.Fatalf("URLForHost bracketed IPv6 = %q", got)
+	}
 }
