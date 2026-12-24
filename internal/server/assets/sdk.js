@@ -1549,6 +1549,15 @@
       let shapeMarkup = "";
       if(isTextOnly){
         shapeMarkup = '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" fill="transparent" stroke="none"/>';
+      } else if(shape === "cloud" || sm.cloud === "1"){
+        const x = b.x, y = b.y, w = b.width, h = b.height;
+        const dPath = "M " + (x + w * 0.25) + " " + (y + h * 0.28) +
+          " C " + (x + w * 0.05) + " " + (y + h * 0.28) + " " + (x + w * 0.02) + " " + (y + h * 0.56) + " " + (x + w * 0.16) + " " + (y + h * 0.68) +
+          " C " + (x + w * 0.08) + " " + (y + h * 0.88) + " " + (x + w * 0.34) + " " + (y + h * 0.96) + " " + (x + w * 0.48) + " " + (y + h * 0.85) +
+          " C " + (x + w * 0.62) + " " + (y + h * 0.98) + " " + (x + w * 0.88) + " " + (y + h * 0.88) + " " + (x + w * 0.84) + " " + (y + h * 0.68) +
+          " C " + (x + w * 0.98) + " " + (y + h * 0.56) + " " + (x + w * 0.94) + " " + (y + h * 0.24) + " " + (x + w * 0.74) + " " + (y + h * 0.24) +
+          " C " + (x + w * 0.68) + " " + (y + h * 0.04) + " " + (x + w * 0.34) + " " + (y + h * 0.04) + " " + (x + w * 0.25) + " " + (y + h * 0.28) + " Z";
+        shapeMarkup = '<path d="' + dPath + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
       } else if(shape === "ellipse" || sm.ellipse === "1"){
         shapeMarkup = '<ellipse cx="' + (b.x + b.width / 2) + '" cy="' + (b.y + b.height / 2) + '" rx="' + (b.width / 2) + '" ry="' + (b.height / 2) + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
       } else if(shape === "rhombus" || shape === "diamond" || sm.rhombus === "1"){
@@ -1574,15 +1583,6 @@
         const slant = Math.min(20, b.width * 0.18);
         const pts = (b.x + slant) + "," + b.y + " " + (b.x + b.width) + "," + b.y + " " + (b.x + b.width - slant) + "," + (b.y + b.height) + " " + b.x + "," + (b.y + b.height);
         shapeMarkup = '<polygon points="' + pts + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
-      } else if(shape === "cloud" || sm.cloud === "1"){
-        const x = b.x, y = b.y, w = b.width, h = b.height;
-        const dPath = "M " + (x + w * 0.25) + " " + (y + h * 0.28) +
-          " C " + (x + w * 0.05) + " " + (y + h * 0.28) + " " + (x + w * 0.02) + " " + (y + h * 0.56) + " " + (x + w * 0.16) + " " + (y + h * 0.68) +
-          " C " + (x + w * 0.08) + " " + (y + h * 0.88) + " " + (x + w * 0.34) + " " + (y + h * 0.96) + " " + (x + w * 0.48) + " " + (y + h * 0.85) +
-          " C " + (x + w * 0.62) + " " + (y + h * 0.98) + " " + (x + w * 0.88) + " " + (y + h * 0.88) + " " + (x + w * 0.84) + " " + (y + h * 0.68) +
-          " C " + (x + w * 0.98) + " " + (y + h * 0.56) + " " + (x + w * 0.94) + " " + (y + h * 0.24) + " " + (x + w * 0.74) + " " + (y + h * 0.24) +
-          " C " + (x + w * 0.68) + " " + (y + h * 0.04) + " " + (x + w * 0.34) + " " + (y + h * 0.04) + " " + (x + w * 0.25) + " " + (y + h * 0.28) + " Z";
-        shapeMarkup = '<path d="' + dPath + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
       } else if(shape === "swimlane" || sm.swimlane === "1"){
         const startSize = Math.min(b.height, parseFloat(sm.startSize || "28") || 28);
         const rx = sm.rounded === "1" ? 8 : 2;
@@ -1605,12 +1605,14 @@
         const wrapped = wrapSvgLines(lines, Math.max(40, b.width), fontSize);
         const lineHeight = fontSize * 1.3;
         const isSwim = shape === "swimlane" || sm.swimlane === "1";
-        const startSize = isSwim ? Math.min(b.height, parseFloat(sm.startSize || "28") || 28) : b.height;
+        const isCyl = shape === "cylinder" || shape === "cylinder3" || sm.cylinder === "1";
+        const cylTop = isCyl ? Math.min(20, b.height * 0.32) : 0;
+        const startSize = isSwim ? Math.min(b.height, parseFloat(sm.startSize || "28") || 28) : (b.height - cylTop);
         const align = (sm.align || "center").toLowerCase();
         const anchor = align === "left" ? "start" : (align === "right" ? "end" : "middle");
         const tx = align === "left" ? (b.x + 10) : (align === "right" ? (b.x + b.width - 10) : (b.x + b.width / 2));
         const totalH = wrapped.length * lineHeight;
-        let tyStart = b.y + (startSize - totalH) / 2 + fontSize * 0.85;
+        let tyStart = b.y + cylTop + (startSize - totalH) / 2 + fontSize * 0.85;
         if(!isSwim && sm.verticalAlign === "top") tyStart = b.y + 8 + fontSize * 0.85;
         else if(!isSwim && sm.verticalAlign === "bottom") tyStart = b.y + b.height - totalH - 6 + fontSize * 0.85;
         const tspans = wrapped.map(function(ln, idx){
