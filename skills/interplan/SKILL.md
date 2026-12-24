@@ -30,6 +30,7 @@ Use `--json` on any command if JSON is easier to parse than the default TOON out
 Place standalone review artifacts in a **dedicated temp directory** (`mktemp -d`, e.g. `"$(mktemp -d)/plan.html"`) instead of bare `/tmp/` so relative sibling assets stay isolated and unrelated files in `/tmp` are never in the artifact root directory.
 
 Opt-in artifact hooks supported by the browser review UI:
+- **Embedded draw.io diagrams (default for architecture/flow diagrams)**: Whenever an artifact includes an architecture, system, pipeline, data-flow, or state diagram, **prefer an embedded draw.io diagram** (`<div class="interplan-drawio" data-interplan-drawio="<id>" data-title="..."><script type="application/xml"><mxfile>...</mxfile></script></div>`, standard `.mxgraph`, or sibling `data-drawio-src="diagram.drawio"`) over CSS card stacks or hand-coded SVG. When diagramming cloud infrastructure (AWS, GCP, Azure), Kubernetes, networking, or other domains with rich draw.io icon libraries, **use official draw.io icon stencils and group containers as much as possible** (for example `shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.<service>` + `shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_*`, `mxgraph.gcp2.*`, `mxgraph.azure.*`, `mxgraph.kubernetes.*`, or `shape=image;image=data:image/svg+xml,...`) instead of plain boxes. Interplan renders embedded draw.io offline as interactive SVG with zoom, multi-page tabs, clickable per-node annotations (`tag: "drawio-cell"`), and an **Edit in draw.io** overlay (`tag: "drawio-edit"` returning updated XML in `value.xml` + PNG preview attachment). Run `interplan design` and `interplan playbook diagram` for the exact template.
 - `data-interplan-revisions` + `data-interplan-revision="<id>"`: populate the browser **Revisions** legend popover (up to 6 entries).
 - `data-interplan-annotate="off"` on `<html>`: start in Explore mode for interactive artifacts.
 - `data-interplan-action="<id>"` (with optional `data-interplan-prompt`): turn buttons into one-click structured decisions.
@@ -81,12 +82,14 @@ Interplan feedback arrives only through `interplan poll`, never by grepping the 
 Key fields in `poll` output:
 - `tag: message`: general comment from the Conversation composer.
 - `tag: element`: clicked element annotation (`selector`, `text`, and `target.table_row` / `target.table_column` when inside a table cell).
+- `tag: drawio-cell`: clicked node/edge inside an embedded draw.io diagram (`target.diagram_id`, `target.cell_id`, `target.label`, `selector`).
+- `tag: drawio-edit`: interactive diagram update saved from the **Edit in draw.io** overlay (`value.diagram_id`, `value.xml`, plus optional PNG preview in `attachments`); replace the diagram's XML in the HTML artifact with `value.xml`.
 - `tag: text`: selected-text annotation (`text` quote + `target.context` + `selector`).
 - `tag: input`: modified text, textarea, or select values from native form controls (only changed controls are sent).
 - `tag: choice`: modified radio or checkbox group selections from native form controls.
 - `tag: action`: one-click decision from a `data-interplan-action` button.
-- `attachments`: optional uploaded reference images (`path`, `mime_type`, `width`, `height`, `bytes`) — open `path` directly to inspect user screenshots.
-- `dom_snapshot`: compact snapshot of visible headings, landmarks, and annotated anchors.
+- `attachments`: optional uploaded reference images and freehand annotation sketches (`path`, `mime_type`, `width`, `height`, `bytes`) — open `path` directly to inspect user screenshots and drawings.
+- `dom_snapshot`: compact snapshot of visible headings, landmarks, embedded draw.io containers, and annotated anchors.
 
 Single-listener guard:
 - Only one `poll` listener may watch a session at a time.

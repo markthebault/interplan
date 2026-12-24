@@ -50,6 +50,17 @@
   const modalAttachmentsEl = document.getElementById("modalAttachments");
   const modalFileInput = document.getElementById("modalFileInput");
   const modalAttachBtn = document.getElementById("modalAttachBtn");
+  const modalDrawToggleBtn = document.getElementById("modalDrawToggleBtn");
+  const modalDrawPad = document.getElementById("modalDrawPad");
+  const modalDrawCanvas = document.getElementById("modalDrawCanvas");
+  const modalDrawUndoBtn = document.getElementById("modalDrawUndoBtn");
+  const modalDrawClearBtn = document.getElementById("modalDrawClearBtn");
+  const modalDrawAttachBtn = document.getElementById("modalDrawAttachBtn");
+  const drawioModal = document.getElementById("drawioModal");
+  const drawioModalTitle = document.getElementById("drawioModalTitle");
+  const drawioModalStatus = document.getElementById("drawioModalStatus");
+  const drawioModalClose = document.getElementById("drawioModalClose");
+  const drawioFrame = document.getElementById("drawioFrame");
   const annotationText = document.getElementById("annotationText");
   const modalTitle = document.getElementById("modalTitle");
   const modalTarget = document.getElementById("modalTarget");
@@ -112,6 +123,19 @@
   let endConfirmPending = false;
   let endConfirmTimer = null;
 
+  // Annotation drawing pad state
+  const DRAW_CANVAS_H = 210;
+  let drawTool = "pen";
+  let drawColor = "#dc2626";
+  let drawSize = 4;
+  let drawStrokes = [];
+  let activeDrawStroke = null;
+  let drawExporting = false;
+
+  // Embedded draw.io editor modal state
+  const DRAWIO_EMBED_ORIGIN = "https://embed.diagrams.net";
+  let drawioEditorState = null;
+
   function apiHeaders(extra){
     const headers = Object.assign({}, extra || {});
     if(browserToken) headers["X-Interplan-Session"] = browserToken;
@@ -152,7 +176,7 @@
   }
 
   function hasModalContent(){
-    return annotationText.value.trim() !== "" || modalAttState.list.length > 0;
+    return annotationText.value.trim() !== "" || modalAttState.list.length > 0 || drawStrokes.length > 0;
   }
 
   function hasUnsentContent(){
@@ -175,7 +199,7 @@
   function sanitizeStoredTarget(t){
     if(!t || typeof t !== "object" || Array.isArray(t)) return null;
     const out = {};
-    for(const field of ["kind", "tag", "selector", "text", "context", "label", "action", "table_column", "table_row", "type", "name"]){
+    for(const field of ["kind", "tag", "selector", "text", "context", "label", "action", "table_column", "table_row", "type", "name", "diagram_id", "cell_id"]){
       if(typeof t[field] === "string" && t[field]) out[field] = t[field];
     }
     if(typeof t.multiple === "boolean") out.multiple = t.multiple;
@@ -808,6 +832,13 @@
       if(t.table_column) parts.push("Col " + displaySnippet(t.table_column));
       return parts.join(" · ");
     }
+    if(kind === "drawio-cell"){
+      const dLabel = t.label ? ("draw.io · " + t.label) : (t.cell_id ? ("draw.io · Cell " + t.cell_id) : "draw.io node");
+      return dLabel;
+    }
+    if(kind === "drawio-edit"){
+      return t.diagram_id ? ("draw.io edit · " + t.diagram_id) : "draw.io edit";
+    }
     if(kind === "text") return "Selected text";
     if(kind === "action") return t.label ? ("Action · " + t.label) : "Action";
     if(kind === "choice") return t.label ? ("Choice · " + t.label) : "Choice";
@@ -1140,10 +1171,11 @@
     annotateBtn.setAttribute("aria-pressed", "false");
     annotateBtn.textContent = "Annotate";
     postToFrame({type: "interplan:setAnnotate", annotate: false});
-    for(const id of ["annotate", "reload", "send", "end", "endOnly", "queueAnnotation", "revisionsBtn", "revealRevision", "composerAttachBtn", "modalAttachBtn", "mobileMenuBtn", "mobileReloadBtn", "mobileEndBtn", "mobileDock"]){
+    for(const id of ["annotate", "reload", "send", "end", "endOnly", "queueAnnotation", "revisionsBtn", "revealRevision", "composerAttachBtn", "modalAttachBtn", "modalDrawToggleBtn", "mobileMenuBtn", "mobileReloadBtn", "mobileEndBtn", "mobileDock"]){
       const el = document.getElementById(id);
       if(el) el.disabled = true;
     }
+    closeDrawioEditor();
     prompt.disabled = true;
     annotationText.disabled = true;
     modal.classList.remove("open");
@@ -1399,10 +1431,439 @@
     updateSendButtonLabel();
   }
 
+  // ---- Annotation Drawing Canvas ----
+
+  function updateDrawButtons(){
+    const hasStrokes = drawStrokes.length > 0;
+    if(modalDrawUndoBtn) modalDrawUndoBtn.disabled = !hasStrokes || drawExporting;
+    if(modalDrawClearBtn) modalDrawClearBtn.disabled = !hasStrokes || drawExporting;
+    if(modalDrawAttachBtn) modalDrawAttachBtn.disabled = !hasStrokes || drawExporting;
+  }
+
+  function resizeDrawCanvas(){
+    if(!modalDrawCanvas || !modalDrawPad || modalDrawPad.hidden) return;
+    const rect = modalDrawCanvas.getBoundingClientRect();
+    const cssW = Math.max(240, Math.round(rect.width || 560));
+    const cssH = Math.max(150, Math.round(rect.height || DRAW_CANVAS_H));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if(modalDrawCanvas.width !== Math.round(cssW * dpr) || modalDrawCanvas.height !== Math.round(cssH * dpr)){
+      modalDrawCanvas.width = Math.round(cssW * dpr);
+      modalDrawCanvas.height = Math.round(cssH * dpr);
+    }
+    redrawCanvas();
+  }
+
+  function drawArrowHead(ctx, x1, y1, x2, y2, size){
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const headLen = Math.max(10, size * 3.5);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+    ctx.stroke();
+  }
+
+  function renderStrokeOnContext(ctx, stroke, w, h){
+    if(!stroke || !Array.isArray(stroke.points) || !stroke.points.length) return;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = stroke.tool === "eraser" ? "#ffffff" : (stroke.color || "#dc2626");
+    ctx.lineWidth = stroke.tool === "eraser" ? Math.max(14, (stroke.size || 4) * 3.5) : (stroke.size || 4);
+
+    if(stroke.tool === "arrow" && stroke.points.length >= 2){
+      const p0 = stroke.points[0];
+      const p1 = stroke.points[stroke.points.length - 1];
+      const x1 = p0.x * w, y1 = p0.y * h, x2 = p1.x * w, y2 = p1.y * h;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      if(Math.hypot(x2 - x1, y2 - y1) > 4){
+        drawArrowHead(ctx, x1, y1, x2, y2, stroke.size || 4);
+      }
+    } else if(stroke.tool === "rect" && stroke.points.length >= 2){
+      const p0 = stroke.points[0];
+      const p1 = stroke.points[stroke.points.length - 1];
+      ctx.strokeRect(p0.x * w, p0.y * h, (p1.x - p0.x) * w, (p1.y - p0.y) * h);
+    } else {
+      ctx.beginPath();
+      const first = stroke.points[0];
+      ctx.moveTo(first.x * w, first.y * h);
+      if(stroke.points.length === 1){
+        ctx.lineTo(first.x * w + 0.5, first.y * h + 0.5);
+      } else {
+        for(let i = 1; i < stroke.points.length - 1; i++){
+          const cur = stroke.points[i];
+          const nxt = stroke.points[i + 1];
+          const mx = ((cur.x + nxt.x) / 2) * w;
+          const my = ((cur.y + nxt.y) / 2) * h;
+          ctx.quadraticCurveTo(cur.x * w, cur.y * h, mx, my);
+        }
+        const last = stroke.points[stroke.points.length - 1];
+        ctx.lineTo(last.x * w, last.y * h);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function redrawCanvas(withSolidBg){
+    if(!modalDrawCanvas) return;
+    const ctx = modalDrawCanvas.getContext("2d");
+    if(!ctx) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = modalDrawCanvas.width / dpr;
+    const h = modalDrawCanvas.height / dpr;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if(withSolidBg){
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      ctx.clearRect(0, 0, w, h);
+    }
+    for(const st of drawStrokes){
+      renderStrokeOnContext(ctx, st, w, h);
+    }
+    if(activeDrawStroke){
+      renderStrokeOnContext(ctx, activeDrawStroke, w, h);
+    }
+    ctx.restore();
+  }
+
+  function closeDrawColorMenu(){
+    const menu = document.getElementById("modalDrawColorMenu");
+    const trigger = document.getElementById("modalDrawColorBtn");
+    if(menu) menu.hidden = true;
+    if(trigger) trigger.setAttribute("aria-expanded", "false");
+  }
+
+  function resetDrawingPad(hidePad){
+    drawStrokes = [];
+    activeDrawStroke = null;
+    drawExporting = false;
+    closeDrawColorMenu();
+    redrawCanvas(false);
+    updateDrawButtons();
+    if(hidePad && modalDrawPad){
+      modalDrawPad.hidden = true;
+      if(modalDrawToggleBtn){
+        modalDrawToggleBtn.setAttribute("aria-expanded", "false");
+        modalDrawToggleBtn.classList.remove("active");
+      }
+    }
+  }
+
+  function setDrawPadOpen(open){
+    if(!modalDrawPad) return;
+    modalDrawPad.hidden = !open;
+    if(modalDrawToggleBtn){
+      modalDrawToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      modalDrawToggleBtn.classList.toggle("active", !!open);
+    }
+    if(open){
+      setTimeout(resizeDrawCanvas, 0);
+    }
+  }
+
+  function exportDrawingPngFile(){
+    return new Promise(resolve => {
+      if(!modalDrawCanvas || drawStrokes.length === 0){
+        resolve(null);
+        return;
+      }
+      resizeDrawCanvas();
+      redrawCanvas(true);
+      modalDrawCanvas.toBlob(blob => {
+        redrawCanvas(false);
+        if(!blob){
+          resolve(null);
+          return;
+        }
+        const filename = "sketch-" + Date.now() + ".png";
+        let file = blob;
+        try {
+          file = new File([blob], filename, {type: "image/png"});
+        } catch {
+          blob.name = filename;
+        }
+        resolve(file);
+      }, "image/png");
+    });
+  }
+
+  async function uploadDrawingAndAttach(){
+    if(drawExporting) return false;
+    if(drawStrokes.length === 0) return true;
+    if(modalAttState.list.length >= MAX_ATTACHMENTS_PER_PROMPT){
+      modalHint.textContent = "Up to " + MAX_ATTACHMENTS_PER_PROMPT + " images per note. Remove an attachment first.";
+      return false;
+    }
+    drawExporting = true;
+    updateDrawButtons();
+    try {
+      const file = await exportDrawingPngFile();
+      if(!file){
+        modalHint.textContent = "Could not export drawing.";
+        return false;
+      }
+      const fname = file.name || ("sketch-" + Date.now() + ".png");
+      let objUrl = "";
+      try { objUrl = URL.createObjectURL(file); } catch {}
+      const entry = {status: "uploading", file: file, filename: fname, previewUrl: objUrl, objectUrl: objUrl, data: null, error: "", controller: null};
+      modalAttState.list.push(entry);
+      await uploadAttachmentEntry(entry, modalAttState);
+      if(entry.status !== "ready"){
+        modalHint.textContent = entry.error || "Drawing upload failed.";
+        return false;
+      }
+      resetDrawingPad(false);
+      return true;
+    } finally {
+      drawExporting = false;
+      updateDrawButtons();
+    }
+  }
+
+  function bindDrawingPad(){
+    if(!modalDrawCanvas) return;
+    function canvasNormPoint(ev){
+      const rect = modalDrawCanvas.getBoundingClientRect();
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
+      return {
+        x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / w)),
+        y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / h))
+      };
+    }
+
+    modalDrawCanvas.addEventListener("pointerdown", ev => {
+      if(sessionEnded || drawExporting) return;
+      if(ev.button !== 0 && ev.pointerType === "mouse") return;
+      closeDrawColorMenu();
+      ev.preventDefault();
+      try { modalDrawCanvas.setPointerCapture(ev.pointerId); } catch {}
+      const pt = canvasNormPoint(ev);
+      activeDrawStroke = {tool: drawTool, color: drawColor, size: drawSize, points: [pt]};
+      redrawCanvas(false);
+    });
+
+    modalDrawCanvas.addEventListener("pointermove", ev => {
+      if(!activeDrawStroke) return;
+      ev.preventDefault();
+      const pt = canvasNormPoint(ev);
+      if(activeDrawStroke.tool === "arrow" || activeDrawStroke.tool === "rect"){
+        if(activeDrawStroke.points.length === 1) activeDrawStroke.points.push(pt);
+        else activeDrawStroke.points[1] = pt;
+      } else {
+        activeDrawStroke.points.push(pt);
+      }
+      redrawCanvas(false);
+    });
+
+    function finishStroke(ev){
+      if(!activeDrawStroke) return;
+      if(ev && ev.pointerId !== undefined){
+        try { modalDrawCanvas.releasePointerCapture(ev.pointerId); } catch {}
+      }
+      drawStrokes.push(activeDrawStroke);
+      activeDrawStroke = null;
+      redrawCanvas(false);
+      updateDrawButtons();
+    }
+    modalDrawCanvas.addEventListener("pointerup", finishStroke);
+    modalDrawCanvas.addEventListener("pointercancel", finishStroke);
+
+    document.querySelectorAll("[data-draw-tool]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        drawTool = btn.getAttribute("data-draw-tool") || "pen";
+        document.querySelectorAll("[data-draw-tool]").forEach(b => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+      });
+    });
+
+    const colorBtn = document.getElementById("modalDrawColorBtn");
+    const colorDot = document.getElementById("modalDrawColorDot");
+    const colorMenu = document.getElementById("modalDrawColorMenu");
+    if(colorBtn && colorMenu){
+      colorBtn.addEventListener("click", ev => {
+        ev.stopPropagation();
+        const nextOpen = colorMenu.hidden;
+        colorMenu.hidden = !nextOpen;
+        colorBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      });
+      document.addEventListener("click", ev => {
+        if(!colorMenu.hidden && !colorMenu.contains(ev.target) && ev.target !== colorBtn && !colorBtn.contains(ev.target)){
+          closeDrawColorMenu();
+        }
+      });
+    }
+
+    document.querySelectorAll("[data-draw-color]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        drawColor = btn.getAttribute("data-draw-color") || "#dc2626";
+        if(colorDot) colorDot.style.setProperty("--swatch", drawColor);
+        if(drawTool === "eraser"){
+          drawTool = "pen";
+          document.querySelectorAll("[data-draw-tool]").forEach(b => {
+            const active = b.getAttribute("data-draw-tool") === "pen";
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-pressed", active ? "true" : "false");
+          });
+        }
+        document.querySelectorAll("[data-draw-color]").forEach(b => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        closeDrawColorMenu();
+      });
+    });
+
+    const sizeBtn = document.getElementById("modalDrawSizeBtn");
+    const sizeDot = document.getElementById("modalDrawSizeDot");
+    const sizePresets = [
+      {size: 2, r: "2", label: "Thin"},
+      {size: 4, r: "3.5", label: "Medium"},
+      {size: 8, r: "5", label: "Thick"}
+    ];
+    let sizeIdx = 1;
+    if(sizeBtn){
+      sizeBtn.addEventListener("click", () => {
+        sizeIdx = (sizeIdx + 1) % sizePresets.length;
+        const p = sizePresets[sizeIdx];
+        drawSize = p.size;
+        if(sizeDot) sizeDot.setAttribute("r", p.r);
+        sizeBtn.title = "Stroke width: " + p.label + " (click to cycle)";
+        sizeBtn.setAttribute("aria-label", "Stroke width: " + p.label);
+      });
+    }
+
+    if(modalDrawUndoBtn) modalDrawUndoBtn.onclick = () => {
+      if(!drawStrokes.length) return;
+      drawStrokes.pop();
+      redrawCanvas(false);
+      updateDrawButtons();
+    };
+    if(modalDrawClearBtn) modalDrawClearBtn.onclick = () => {
+      resetDrawingPad(false);
+    };
+    if(modalDrawAttachBtn) modalDrawAttachBtn.onclick = () => {
+      uploadDrawingAndAttach();
+    };
+    if(modalDrawToggleBtn) modalDrawToggleBtn.onclick = () => {
+      if(sessionEnded) return;
+      setDrawPadOpen(modalDrawPad.hidden);
+    };
+    window.addEventListener("resize", resizeDrawCanvas);
+  }
+
+  // ---- Embedded draw.io Editor & Relative Asset Loader ----
+
+  async function fetchRelativeDrawioSrc(diagramId, relSrc){
+    const cleaned = String(relSrc || "").trim();
+    if(!cleaned || cleaned.startsWith("/") || cleaned.includes("..") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)){
+      postToFrame({type: "interplan:drawioSrcLoaded", diagramId: diagramId, error: "Invalid relative draw.io path."});
+      return;
+    }
+    try {
+      const baseUrl = new URL(baseArtifactSrc, window.location.origin);
+      const dirPath = baseUrl.pathname.slice(0, baseUrl.pathname.lastIndexOf("/") + 1);
+      const targetUrl = new URL(cleaned, window.location.origin + dirPath);
+      if(targetUrl.origin !== window.location.origin || !targetUrl.pathname.startsWith(dirPath)){
+        postToFrame({type: "interplan:drawioSrcLoaded", diagramId: diagramId, error: "draw.io asset escapes artifact directory."});
+        return;
+      }
+      const res = await fetch(targetUrl.pathname + targetUrl.search, {headers: apiHeaders()});
+      if(!res.ok){
+        postToFrame({type: "interplan:drawioSrcLoaded", diagramId: diagramId, error: "Could not load " + cleaned + " (" + res.status + ")."});
+        return;
+      }
+      const xml = await res.text();
+      postToFrame({type: "interplan:drawioSrcLoaded", diagramId: diagramId, xml: xml});
+    } catch {
+      postToFrame({type: "interplan:drawioSrcLoaded", diagramId: diagramId, error: "Failed to fetch " + cleaned + "."});
+    }
+  }
+
+  function openDrawioEditor(req){
+    if(sessionEnded || !drawioModal || !drawioFrame) return;
+    const diagramId = typeof req.diagramId === "string" && req.diagramId.trim() ? req.diagramId.trim() : "diagram";
+    const title = typeof req.title === "string" && req.title.trim() ? req.title.trim() : diagramId;
+    const xml = typeof req.xml === "string" ? req.xml : "";
+    const selector = typeof req.selector === "string" ? req.selector : "";
+    drawioEditorState = {diagramId: diagramId, title: title, xml: xml, pendingXml: "", selector: selector};
+    if(drawioModalTitle) drawioModalTitle.textContent = "Edit draw.io: " + title;
+    if(drawioModalStatus) drawioModalStatus.textContent = "Loading diagrams.net editor...";
+    drawioModal.classList.add("open");
+    drawioModal.setAttribute("aria-hidden", "false");
+    drawioFrame.src = DRAWIO_EMBED_ORIGIN + "/?embed=1&proto=json&spin=1&ui=min&libraries=1&saveAndExit=1&noExitBtn=0";
+  }
+
+  function closeDrawioEditor(){
+    drawioEditorState = null;
+    if(drawioModal){
+      drawioModal.classList.remove("open");
+      drawioModal.setAttribute("aria-hidden", "true");
+    }
+    if(drawioFrame){
+      drawioFrame.src = "about:blank";
+    }
+  }
+
+  async function uploadDataUrlPng(dataUrl, filename){
+    if(typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,")) return null;
+    try {
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const form = new FormData();
+      form.append("file", blob, filename || "drawio-diagram.png");
+      const up = await fetch("/api/" + key + "/attachments", {method: "POST", headers: apiHeaders(), body: form});
+      if(!up.ok) return null;
+      const att = await up.json();
+      return sanitizeStoredAttachment(att);
+    } catch {
+      return null;
+    }
+  }
+
+  async function finalizeDrawioSave(xml, pngDataUrl){
+    if(!drawioEditorState) return;
+    const st = drawioEditorState;
+    const updatedXml = String(xml || st.pendingXml || st.xml || "").trim();
+    if(!updatedXml){
+      closeDrawioEditor();
+      return;
+    }
+    let atts = [];
+    if(pngDataUrl){
+      const uploaded = await uploadDataUrlPng(pngDataUrl, st.diagramId.replace(/[^a-zA-Z0-9_-]/g, "_") + ".png");
+      if(uploaded) atts = [uploaded];
+    }
+    postToFrame({type: "interplan:updateDrawioXml", diagramId: st.diagramId, xml: updatedXml});
+    upsertQueuedPrompt({
+      tag: "drawio-edit",
+      queueKey: "drawio:" + st.diagramId,
+      prompt: "Updated embedded draw.io diagram \"" + st.title + "\" (id: " + st.diagramId + "). Apply the updated draw.io XML in value.xml to the HTML artifact.",
+      selector: st.selector,
+      target: {kind: "drawio-edit", diagram_id: st.diagramId, label: st.title, selector: st.selector},
+      value: {diagram_id: st.diagramId, xml: updatedXml},
+      attachments: atts
+    });
+    statusEl.textContent = "Queued draw.io edits for \"" + st.title + "\". Click Send to deliver to the agent.";
+    closeDrawioEditor();
+  }
+
   function openAnnotation(target, initialDraft, initialAttachments){
     if(sessionEnded) return;
     lastFocusedBeforeModal = document.activeElement;
     pendingTarget = target;
+    resetDrawingPad(true);
     clearAttachmentList(modalAttState);
     if(Array.isArray(initialAttachments) && initialAttachments.length){
       modalAttState.list = initialAttachments.slice(0, MAX_ATTACHMENTS_PER_PROMPT);
@@ -1415,17 +1876,22 @@
     if(target.table_column) tableParts.push("Col " + displaySnippet(target.table_column));
     const tableSuffix = tableParts.length ? " (" + tableParts.join(" · ") + ")" : "";
 
-    if(target.kind === "text"){
+    if(target.kind === "drawio-cell"){
+      modalTitle.textContent = "Comment on draw.io node";
+      const dMeta = (target.diagram_id ? ("Diagram: " + target.diagram_id + " · ") : "") + "Cell #" + (target.cell_id || "?") + (snippet ? (": " + snippet) : "");
+      modalTarget.textContent = dMeta;
+      annotationText.placeholder = "Comment on this diagram node (or click Draw to sketch)";
+    } else if(target.kind === "text"){
       modalTitle.textContent = "Comment on selected text";
       modalTarget.textContent = "Text selected: " + snippet + tableSuffix;
-      annotationText.placeholder = "Comment on this selected text (paste or drop screenshots here)";
+      annotationText.placeholder = "Comment on this selected text (paste screenshots or click Draw)";
     } else {
       modalTitle.textContent = "Comment on this " + label;
       modalTarget.textContent = (snippet ? "Selected " + label + ": " + snippet : "Selected " + label) + tableSuffix;
-      annotationText.placeholder = "Comment on this " + label + " (paste or drop screenshots here)";
+      annotationText.placeholder = "Comment on this " + label + " (paste screenshots or click Draw)";
     }
     annotationText.value = typeof initialDraft === "string" ? initialDraft : "";
-    modalHint.textContent = "Enter to queue · Shift+Enter for newline · " + MOD_KEY + "Enter to queue & send · Paste/drop images · Esc to close when empty";
+    modalHint.textContent = "Enter to queue · Shift+Enter for newline · " + MOD_KEY + "Enter to queue & send · Paste images or Draw · Esc to close when empty";
     modal.classList.add("open");
     modal.setAttribute("aria-hidden", "false");
     postToFrame({type: "interplan:modalState", open: true});
@@ -1439,6 +1905,7 @@
     postToFrame({type: "interplan:modalState", open: false});
     pendingTarget = null;
     annotationText.value = "";
+    resetDrawingPad(true);
     clearAttachmentList(modalAttState);
     saveDraftState();
     const restoreEl = lastFocusedBeforeModal;
@@ -1448,43 +1915,75 @@
     }
   }
 
-  function queueCurrentAnnotation(){
-    if(!pendingTarget) return false;
-    if(hasUploadingAttachments(modalAttState)){
-      modalHint.textContent = "Wait for image uploads to finish before queueing.";
-      return false;
+  let queueingAnnotation = false;
+
+  async function queueCurrentAnnotation(){
+    if(!pendingTarget || queueingAnnotation) return false;
+    queueingAnnotation = true;
+    const queueBtn = document.getElementById("queueAnnotation");
+    if(queueBtn) queueBtn.disabled = true;
+    try {
+      if(drawStrokes.length > 0){
+        const ok = await uploadDrawingAndAttach();
+        if(!ok) return false;
+      }
+      if(hasUploadingAttachments(modalAttState)){
+        modalHint.textContent = "Wait for image uploads to finish before queueing.";
+        return false;
+      }
+      const atts = readyAttachments(modalAttState);
+      const text = annotationText.value.trim();
+      if(!text && !atts.length) return false;
+      const promptText = text || "[drawing / image attachment]";
+      if(pendingTarget.kind === "drawio-cell"){
+        const t = {
+          kind: "drawio-cell",
+          selector: pendingTarget.selector,
+          tag: pendingTarget.tag || "g",
+          diagram_id: pendingTarget.diagram_id || "",
+          cell_id: pendingTarget.cell_id || "",
+          label: pendingTarget.label || pendingTarget.text || "",
+          text: pendingTarget.text || ""
+        };
+        upsertQueuedPrompt({
+          tag: "drawio-cell",
+          prompt: promptText,
+          text: pendingTarget.text || "",
+          selector: pendingTarget.selector,
+          target: t,
+          attachments: atts
+        });
+      } else if(pendingTarget.kind === "text"){
+        const t = {kind: "text", selector: pendingTarget.selector, tag: pendingTarget.tag, text: pendingTarget.text || "", context: pendingTarget.context || ""};
+        if(pendingTarget.table_column) t.table_column = pendingTarget.table_column;
+        if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
+        upsertQueuedPrompt({
+          tag: "text",
+          prompt: promptText,
+          text: pendingTarget.text || "",
+          selector: pendingTarget.selector,
+          target: t,
+          attachments: atts
+        });
+      } else {
+        const t = {kind: "element", selector: pendingTarget.selector, tag: pendingTarget.tag, text: pendingTarget.text || ""};
+        if(pendingTarget.table_column) t.table_column = pendingTarget.table_column;
+        if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
+        upsertQueuedPrompt({
+          tag: "element",
+          prompt: promptText,
+          text: pendingTarget.text || "",
+          selector: pendingTarget.selector,
+          target: t,
+          attachments: atts
+        });
+      }
+      closeAnnotation();
+      return true;
+    } finally {
+      queueingAnnotation = false;
+      if(queueBtn) queueBtn.disabled = false;
     }
-    const atts = readyAttachments(modalAttState);
-    const text = annotationText.value.trim();
-    if(!text && !atts.length) return false;
-    const promptText = text || "[image attachment]";
-    if(pendingTarget.kind === "text"){
-      const t = {kind: "text", selector: pendingTarget.selector, tag: pendingTarget.tag, text: pendingTarget.text || "", context: pendingTarget.context || ""};
-      if(pendingTarget.table_column) t.table_column = pendingTarget.table_column;
-      if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
-      upsertQueuedPrompt({
-        tag: "text",
-        prompt: promptText,
-        text: pendingTarget.text || "",
-        selector: pendingTarget.selector,
-        target: t,
-        attachments: atts
-      });
-    } else {
-      const t = {kind: "element", selector: pendingTarget.selector, tag: pendingTarget.tag, text: pendingTarget.text || ""};
-      if(pendingTarget.table_column) t.table_column = pendingTarget.table_column;
-      if(pendingTarget.table_row) t.table_row = pendingTarget.table_row;
-      upsertQueuedPrompt({
-        tag: "element",
-        prompt: promptText,
-        text: pendingTarget.text || "",
-        selector: pendingTarget.selector,
-        target: t,
-        attachments: atts
-      });
-    }
-    closeAnnotation();
-    return true;
   }
 
   function requestArtifactSnapshotAndInputs(){
@@ -1748,6 +2247,34 @@
   }
 
   window.addEventListener("message", event => {
+    // Handle embed.diagrams.net JSON postMessage protocol strictly from its exact origin
+    if(drawioFrame && event.source === drawioFrame.contentWindow && event.origin === DRAWIO_EMBED_ORIGIN){
+      let msg = event.data;
+      if(typeof msg === "string"){
+        try { msg = JSON.parse(msg); } catch { return; }
+      }
+      if(!msg || typeof msg !== "object" || !drawioEditorState) return;
+      if(msg.event === "init"){
+        if(drawioModalStatus) drawioModalStatus.textContent = "Ready — click Save & Exit in draw.io to queue changes";
+        try {
+          drawioFrame.contentWindow.postMessage(JSON.stringify({action: "load", xml: drawioEditorState.xml, autosave: 0}), DRAWIO_EMBED_ORIGIN);
+        } catch {}
+      } else if(msg.event === "save"){
+        drawioEditorState.pendingXml = typeof msg.xml === "string" ? msg.xml : drawioEditorState.xml;
+        if(drawioModalStatus) drawioModalStatus.textContent = "Exporting diagram preview...";
+        try {
+          drawioFrame.contentWindow.postMessage(JSON.stringify({action: "export", format: "xmlpng", xml: drawioEditorState.pendingXml, spin: "Saving diagram..."}), DRAWIO_EMBED_ORIGIN);
+        } catch {
+          finalizeDrawioSave(drawioEditorState.pendingXml, "");
+        }
+      } else if(msg.event === "export"){
+        finalizeDrawioSave(msg.xml || drawioEditorState.pendingXml, typeof msg.data === "string" ? msg.data : "");
+      } else if(msg.event === "exit"){
+        closeDrawioEditor();
+      }
+      return;
+    }
+
     if(event.source !== frame.contentWindow) return;
     const data = event.data;
     if(!data || typeof data !== "object") return;
@@ -1816,6 +2343,10 @@
       } else {
         revisionsStatus.textContent = "No matching revision blocks found.";
       }
+    } else if(data.type === "interplan:fetchDrawioSrc" && typeof data.diagramId === "string"){
+      fetchRelativeDrawioSrc(data.diagramId, data.src || "");
+    } else if(data.type === "interplan:openDrawioEditor"){
+      openDrawioEditor(data);
     } else if(data.type === "interplan:toggleAnnotate"){
       setAnnotate(!annotate, true);
     }
@@ -1938,7 +2469,8 @@
   endBtn.onclick = () => send(true);
   endOnlyBtn.onclick = () => handleEndSessionClick();
   document.getElementById("cancelAnnotation").onclick = closeAnnotation;
-  document.getElementById("queueAnnotation").onclick = () => queueCurrentAnnotation();
+  document.getElementById("queueAnnotation").onclick = () => { queueCurrentAnnotation(); };
+  if(drawioModalClose) drawioModalClose.onclick = closeDrawioEditor;
 
   prompt.addEventListener("input", saveDraftState);
   prompt.addEventListener("keydown", event => {
@@ -1949,14 +2481,14 @@
   });
 
   annotationText.addEventListener("input", saveDraftState);
-  annotationText.addEventListener("keydown", event => {
+  annotationText.addEventListener("keydown", async event => {
     if(event.key === "Enter" && !event.isComposing && event.keyCode !== 229){
       if(event.metaKey || event.ctrlKey){
         event.preventDefault();
-        if(queueCurrentAnnotation()) send(false);
+        if(await queueCurrentAnnotation()) send(false);
       } else if(!event.shiftKey){
         event.preventDefault();
-        queueCurrentAnnotation();
+        await queueCurrentAnnotation();
       }
     }
   });
@@ -1991,6 +2523,10 @@
       return;
     }
     if(event.key === "Escape"){
+      if(drawioModal && drawioModal.classList.contains("open")){
+        closeDrawioEditor();
+        return;
+      }
       if(endConfirmPending){
         resetEndConfirm();
         return;
@@ -2018,6 +2554,7 @@
     }
   }, true);
 
+  bindDrawingPad();
   bindSheetSwipeGestures();
   restoreSidebarState();
   restoreMobileSheetState();

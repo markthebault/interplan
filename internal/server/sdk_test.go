@@ -117,6 +117,11 @@ func TestInjectSDKParserSafePlacement(t *testing.T) {
 			wantBefore: "",
 		},
 		{
+			name:       "closing body inside embedded drawio xml script skipped",
+			input:      `<html><body><div class="interplan-drawio" data-interplan-drawio="d1"><script type="application/xml"><mxfile><diagram name="P1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="Hello </body>" vertex="1" parent="1"><mxGeometry x="10" y="10" width="100" height="40" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile></script></div></body></html>`,
+			wantBefore: `</body></html>`,
+		},
+		{
 			name:       "closing body inside nested template skipped",
 			input:      `<html><body><template><div><template></body></template></body></div></template><main>Real</main></body></html>`,
 			wantBefore: `</body></html>`,
@@ -609,6 +614,31 @@ function bindTable(headRows, bodyRows) {
   const meta = window.interplan.extractTableTargetMeta(bRow2.cells[1]);
   assert.strictEqual(meta.table_column, undefined);
   assert.strictEqual(meta.table_row, undefined);
+}
+
+// 10. Embedded draw.io renderer: shapes, labels, parent offsets, edges, and cell annotations
+{
+  const page = {
+    name: "Architecture",
+    cells: [
+      { id: "0", parent: "", value: "", style: "", vertex: false, edge: false, source: "", target: "", geom: null },
+      { id: "1", parent: "0", value: "", style: "", vertex: false, edge: false, source: "", target: "", geom: null },
+      { id: "n1", parent: "1", value: "Browser <b>UI</b>", style: "rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;", vertex: true, edge: false, source: "", target: "", geom: { x: 20, y: 30, width: 140, height: 56, relative: false, points: [] } },
+      { id: "n2", parent: "1", value: "Go Server", style: "shape=cylinder3;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;", vertex: true, edge: false, source: "", target: "", geom: { x: 240, y: 30, width: 120, height: 64, relative: false, points: [] } },
+      { id: "e1", parent: "1", value: "SSE + JSON", style: "edgeStyle=orthogonalEdgeStyle;endArrow=classic;html=1;", vertex: false, edge: true, source: "n1", target: "n2", geom: { x: 0, y: 0, width: 0, height: 0, relative: true, points: [] } }
+    ]
+  };
+  const svg = window.interplan.renderDrawioPageToSvgString(page, "arch-1");
+  assert(svg.startsWith("<svg "), "expected SVG output, got: " + svg.slice(0, 80));
+  assert(svg.includes('data-drawio-diagram-id="arch-1"'), "missing diagram id attr");
+  assert(svg.includes('data-drawio-cell-id="n1"'), "missing vertex n1 attr");
+  assert(svg.includes('data-drawio-cell-id="n2"'), "missing vertex n2 attr");
+  assert(svg.includes('data-drawio-cell-id="e1"'), "missing edge e1 attr");
+  assert(svg.includes("Browser UI"), "HTML tags in label should be stripped to plain text");
+  assert(!svg.includes("<b>"), "raw HTML tag leaked into SVG text");
+  assert(svg.includes("Go Server"), "missing n2 label");
+  assert(svg.includes("SSE + JSON"), "missing edge label");
+  assert(svg.includes("<marker "), "missing arrowhead marker definition");
 }
 
 console.log("SDK_RUNTIME_OK");

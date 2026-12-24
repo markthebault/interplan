@@ -220,6 +220,31 @@ func TestChromeTopBarConversationAccessibilityAndUXFeatures(t *testing.T) {
 		`IS_MAC`,
 		`Discard & End?`,
 		`@media (max-width: 860px)`,
+		// Freehand annotation drawing canvas
+		`id="modalDrawPad"`,
+		`id="modalDrawCanvas"`,
+		`id="modalDrawToggleBtn"`,
+		`id="modalDrawUndoBtn"`,
+		`id="modalDrawClearBtn"`,
+		`id="modalDrawAttachBtn"`,
+		`data-draw-tool="pen"`,
+		`data-draw-tool="arrow"`,
+		`data-draw-tool="rect"`,
+		`data-draw-tool="eraser"`,
+		`exportDrawingPngFile`,
+		`uploadDrawingAndAttach`,
+		`queueingAnnotation`,
+		// Embedded draw.io editor overlay & bridge
+		`id="drawioModal"`,
+		`id="drawioFrame"`,
+		`DRAWIO_EMBED_ORIGIN`,
+		`https://embed.diagrams.net`,
+		`interplan:fetchDrawioSrc`,
+		`interplan:drawioSrcLoaded`,
+		`interplan:openDrawioEditor`,
+		`interplan:updateDrawioXml`,
+		`drawio-cell`,
+		`drawio-edit`,
 	}
 	for _, needle := range required {
 		if !strings.Contains(body, needle) {
