@@ -1486,6 +1486,12 @@
       if(!b) continue;
       includePt(b.x, b.y);
       includePt(b.x + b.width, b.y + b.height);
+      const sm = v.styleMap || {};
+      const sh = (sm.shape || sm._shape || "").toLowerCase();
+      if(sm.verticalLabelPosition === "bottom" || sh.indexOf("mxgraph.aws4.") === 0){
+        includePt(b.x - 24, b.y + b.height + 42);
+        includePt(b.x + b.width + 24, b.y + b.height + 42);
+      }
     }
     for(const e of edges){
       if(e.geom){
@@ -1524,6 +1530,62 @@
       return id;
     }
 
+    function normalizeAwsIconKey(sm){
+      const raw = String(sm.resIcon || sm.prIcon || sm.shape || sm._shape || "").toLowerCase();
+      const idx = raw.indexOf("mxgraph.aws4.");
+      if(idx < 0) return "";
+      return raw.slice(idx + "mxgraph.aws4.".length).replace(/[^a-z0-9_]/g, "");
+    }
+
+    function awsIconMeta(key){
+      const compute = "#ED7100", storage = "#3F8624", db = "#3B48CC", net = "#8C4FFF", app = "#E7157B", sec = "#DD344C", gen = "#232F3E";
+      const map = {
+        lambda: {bg: compute, glyph: '<path d="M9 19l5.2-10.5L12.5 5H9.5M14.2 8.5L19 19h-2.8l-3.4-7.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'},
+        lambda_function: {bg: compute, glyph: '<path d="M9 19l5.2-10.5L12.5 5H9.5M14.2 8.5L19 19h-2.8l-3.4-7.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'},
+        ec2: {bg: compute, glyph: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M10 4v3M14 4v3M10 17v3M14 17v3M4 10h3M4 14h3M17 10h3M17 14h3" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        ecs: {bg: compute, glyph: '<path d="M12 4.5l6.5 3.7v7.6L12 19.5l-6.5-3.7V8.2z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 12l6.5-3.8M12 12L5.5 8.2M12 12v7.5" stroke="#fff" stroke-width="1.4"/>'},
+        eks: {bg: compute, glyph: '<polygon points="12,4 19,8 19,16 12,20 5,16 5,8" fill="none" stroke="#fff" stroke-width="1.6"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M12 4v5.4M19 8l-4.7 2.7M19 16l-4.7-2.7M12 20v-5.4M5 16l4.7-2.7M5 8l4.7 2.7" stroke="#fff" stroke-width="1.2"/>'},
+        fargate: {bg: compute, glyph: '<rect x="5" y="13" width="6" height="6" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="13" y="13" width="6" height="6" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="9" y="5" width="6" height="6" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/>'},
+        s3: {bg: storage, glyph: '<path d="M6.5 7.5h11l-1.3 10.5a1.5 1.5 0 0 1-1.5 1.3H9.3a1.5 1.5 0 0 1-1.5-1.3z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/><ellipse cx="12" cy="7.5" rx="5.5" ry="2" fill="none" stroke="#fff" stroke-width="1.5"/>'},
+        ecr: {bg: storage, glyph: '<rect x="5" y="6" width="14" height="12" rx="1.5" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M9 10h6M9 14h6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        rds: {bg: db, glyph: '<ellipse cx="12" cy="6.8" rx="6" ry="2.3" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M6 6.8v10.4c0 1.3 2.7 2.3 6 2.3s6-1 6-2.3V6.8M6 12c0 1.3 2.7 2.3 6 2.3s6-1 6-2.3" fill="none" stroke="#fff" stroke-width="1.6"/>'},
+        aurora: {bg: db, glyph: '<ellipse cx="12" cy="6.8" rx="6" ry="2.3" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M6 6.8v10.4c0 1.3 2.7 2.3 6 2.3s6-1 6-2.3V6.8M9 12.5l3-2.5 3 2.5" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        dynamodb: {bg: db, glyph: '<ellipse cx="10.5" cy="7" rx="5.2" ry="2" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M5.3 7v10c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V7" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M16.5 9.5l-2.3 4.2h2.2l-1.6 4.3 4-5.2h-2.2z" fill="#fff"/>'},
+        elasticache: {bg: db, glyph: '<circle cx="12" cy="12" r="6.5" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M9.5 9.5h5M8.5 12h7M9.5 14.5h5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        cloudfront: {bg: net, glyph: '<circle cx="12" cy="12" r="6.8" fill="none" stroke="#fff" stroke-width="1.5"/><ellipse cx="12" cy="12" rx="3.1" ry="6.8" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M5.4 12h13.2M6.8 8.5h10.4M6.8 15.5h10.4" stroke="#fff" stroke-width="1.2"/>'},
+        route_53: {bg: net, glyph: '<circle cx="12" cy="12" r="6.5" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M12 5.5v13M8 9.5h8M9 14.5h6" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>'},
+        api_gateway: {bg: net, glyph: '<path d="M7.5 8L4.5 12l3 4M16.5 8l3 4-3 4M10.5 6.5v11M13.5 6.5v11" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'},
+        elb: {bg: net, glyph: '<circle cx="6.5" cy="12" r="2" fill="#fff"/><circle cx="17.5" cy="7" r="1.8" fill="#fff"/><circle cx="17.5" cy="12" r="1.8" fill="#fff"/><circle cx="17.5" cy="17" r="1.8" fill="#fff"/><path d="M8.5 12h7.2M8.5 11.2L15.8 7.5M8.5 12.8l7.3 3.7" stroke="#fff" stroke-width="1.5"/>'},
+        application_load_balancer: {bg: net, glyph: '<circle cx="6.5" cy="12" r="2" fill="#fff"/><circle cx="17.5" cy="7" r="1.8" fill="#fff"/><circle cx="17.5" cy="12" r="1.8" fill="#fff"/><circle cx="17.5" cy="17" r="1.8" fill="#fff"/><path d="M8.5 12h7.2M8.5 11.2L15.8 7.5M8.5 12.8l7.3 3.7" stroke="#fff" stroke-width="1.5"/>'},
+        alb: {bg: net, glyph: '<circle cx="6.5" cy="12" r="2" fill="#fff"/><circle cx="17.5" cy="7" r="1.8" fill="#fff"/><circle cx="17.5" cy="12" r="1.8" fill="#fff"/><circle cx="17.5" cy="17" r="1.8" fill="#fff"/><path d="M8.5 12h7.2M8.5 11.2L15.8 7.5M8.5 12.8l7.3 3.7" stroke="#fff" stroke-width="1.5"/>'},
+        sqs: {bg: app, glyph: '<rect x="5" y="7" width="3.2" height="10" rx="0.8" fill="#fff"/><rect x="10.4" y="7" width="3.2" height="10" rx="0.8" fill="#fff"/><rect x="15.8" y="7" width="3.2" height="10" rx="0.8" fill="none" stroke="#fff" stroke-width="1.5"/>'},
+        sns: {bg: app, glyph: '<circle cx="7" cy="12" r="2.2" fill="#fff"/><circle cx="17" cy="6.5" r="1.8" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="17" cy="12" r="1.8" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="17" cy="17.5" r="1.8" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M9.2 11.2l6-3.8M9.2 12h6M9.2 12.8l6 3.8" stroke="#fff" stroke-width="1.4"/>'},
+        eventbridge: {bg: app, glyph: '<circle cx="12" cy="12" r="2.5" fill="#fff"/><circle cx="6" cy="7" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="18" cy="7" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="6" cy="17" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="18" cy="17" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M7.4 8l2.8 2.4M16.6 8l-2.8 2.4M7.4 16l2.8-2.4M16.6 16l-2.8-2.4" stroke="#fff" stroke-width="1.4"/>'},
+        step_functions: {bg: app, glyph: '<rect x="9.5" y="4.5" width="5" height="3.5" rx="0.8" fill="#fff"/><rect x="4.5" y="15.5" width="5" height="3.5" rx="0.8" fill="none" stroke="#fff" stroke-width="1.4"/><rect x="14.5" y="15.5" width="5" height="3.5" rx="0.8" fill="none" stroke="#fff" stroke-width="1.4"/><path d="M12 8v3.5M7 15.5v-4h10v4" fill="none" stroke="#fff" stroke-width="1.5"/>'},
+        cloudwatch: {bg: app, glyph: '<path d="M4.5 12s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5z" fill="none" stroke="#fff" stroke-width="1.6"/><circle cx="12" cy="12" r="2.3" fill="#fff"/>'},
+        waf: {bg: sec, glyph: '<path d="M12 4.5l6.5 2.5v4.8c0 3.7-2.6 6.4-6.5 7.7-3.9-1.3-6.5-4-6.5-7.7V7z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.5 11.5h7M12 8.5v6" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>'},
+        cognito: {bg: sec, glyph: '<circle cx="12" cy="8.5" r="2.8" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M6.8 18c.6-2.9 2.6-4.5 5.2-4.5s4.6 1.6 5.2 4.5" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        iam: {bg: sec, glyph: '<circle cx="9.2" cy="12" r="3" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M12.2 12h7.3M16.5 12v2.6M19 12v2" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        kms: {bg: sec, glyph: '<rect x="6.5" y="11" width="11" height="8" rx="1.5" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M9 11V8.5a3 3 0 0 1 6 0V11" fill="none" stroke="#fff" stroke-width="1.6"/>'},
+        secrets_manager: {bg: sec, glyph: '<rect x="6.5" y="11" width="11" height="8" rx="1.5" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M9 11V8.5a3 3 0 0 1 6 0V11" fill="none" stroke="#fff" stroke-width="1.6"/>'},
+        kinesis: {bg: net, glyph: '<path d="M4.5 8c4 0 5 4 15 4M4.5 12h15M4.5 16c4 0 5-4 15-4" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        codepipeline: {bg: gen, glyph: '<circle cx="6.5" cy="12" r="2" fill="#fff"/><circle cx="12" cy="12" r="2" fill="#fff"/><circle cx="17.5" cy="12" r="2" fill="#fff"/><path d="M8.5 12h1.5M14 12h1.5" stroke="#fff" stroke-width="1.8"/>'},
+        codebuild: {bg: gen, glyph: '<path d="M7 16l4-8 4 8M8.5 13.2h5" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'},
+        users: {bg: gen, glyph: '<circle cx="9.5" cy="9" r="2.4" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M5 17.5c.5-2.4 2.1-3.8 4.5-3.8s4 1.4 4.5 3.8" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/><circle cx="15.5" cy="9.5" r="1.9" fill="none" stroke="#fff" stroke-width="1.4"/><path d="M15.5 13.7c1.8 0 3.1 1.1 3.6 3.2" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>'},
+        user: {bg: gen, glyph: '<circle cx="12" cy="8.5" r="2.8" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M6.8 18c.6-2.9 2.6-4.5 5.2-4.5s4.6 1.6 5.2 4.5" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'},
+        client: {bg: gen, glyph: '<rect x="5" y="6" width="14" height="9.5" rx="1.4" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M3.5 18h17" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'}
+      };
+      if(map[key]) return map[key];
+      const tag = (key || "aws").replace(/_/g, "").slice(0, 3).toUpperCase();
+      return {bg: gen, glyph: '<text x="12" y="15.5" text-anchor="middle" fill="#fff" font-size="7.5" font-weight="700" font-family="system-ui,sans-serif">' + escapeXmlAttr(tag) + "</text>"};
+    }
+
+    function safeImageHref(raw){
+      const s = String(raw || "").trim();
+      if(/^data:image\/(svg\+xml|png|jpeg|webp);/i.test(s) && s.length < 200000) return s;
+      return "";
+    }
+
     const parts = [];
     // Render vertices first (containers/parents appear earlier in mxGraphModel)
     for(const v of vertices){
@@ -1546,9 +1608,42 @@
       const lines = stripHtmlLabelLines(v.value);
       const labelPlain = lines.join(" ").slice(0, 140);
 
+      const isAwsGroup = shape === "mxgraph.aws4.group" || !!sm.grIcon;
+      const awsKey = !isAwsGroup && (shape === "mxgraph.aws4.resourceicon" || shape === "mxgraph.aws4.producticon" || shape.indexOf("mxgraph.aws4.") === 0 || (sm.resIcon && sm.resIcon.toLowerCase().indexOf("mxgraph.aws4.") === 0) || (sm.prIcon && sm.prIcon.toLowerCase().indexOf("mxgraph.aws4.") === 0)) ? normalizeAwsIconKey(sm) : "";
+      const imgHref = (shape === "image" || sm.image) ? safeImageHref(sm.image) : "";
+
       let shapeMarkup = "";
       if(isTextOnly){
         shapeMarkup = '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" fill="transparent" stroke="none"/>';
+      } else if(isAwsGroup){
+        const gr = String(sm.grIcon || "").toLowerCase();
+        let gColor = stroke !== "none" ? stroke : "#232F3E";
+        let gDash = dashed;
+        let gFill = fill !== "#ffffff" ? fill : "none";
+        let gBadge = "AWS";
+        if(gr.indexOf("vpc") >= 0){ gColor = stroke !== "#334155" ? stroke : "#8C4FFF"; gBadge = "VPC"; }
+        else if(gr.indexOf("public_subnet") >= 0){ gColor = stroke !== "#334155" ? stroke : "#3F8624"; gFill = fill !== "#ffffff" ? fill : "#F2F8F0"; gBadge = "PUB"; }
+        else if(gr.indexOf("private_subnet") >= 0){ gColor = stroke !== "#334155" ? stroke : "#007CBC"; gFill = fill !== "#ffffff" ? fill : "#EBF6FC"; gBadge = "PRV"; }
+        else if(gr.indexOf("availability_zone") >= 0){ gColor = stroke !== "#334155" ? stroke : "#007CBC"; gDash = ' stroke-dasharray="6 4"'; gBadge = "AZ"; }
+        else if(gr.indexOf("region") >= 0){ gColor = stroke !== "#334155" ? stroke : "#007CBC"; gDash = ' stroke-dasharray="6 4"'; gBadge = "REG"; }
+        else if(gr.indexOf("security") >= 0){ gColor = stroke !== "#334155" ? stroke : "#DD344C"; gDash = ' stroke-dasharray="4 3"'; gBadge = "SG"; }
+        else if(gr.indexOf("auto_scaling") >= 0){ gColor = stroke !== "#334155" ? stroke : "#ED7100"; gDash = ' stroke-dasharray="5 3"'; gBadge = "ASG"; }
+        shapeMarkup = '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" rx="6" fill="' + escapeXmlAttr(gFill) + '" stroke="' + escapeXmlAttr(gColor) + '" stroke-width="' + Math.max(1.5, strokeW) + '"' + gDash + '/>' +
+          '<rect x="' + b.x + '" y="' + b.y + '" width="34" height="24" rx="4" fill="' + escapeXmlAttr(gColor) + '"/>' +
+          '<text x="' + (b.x + 17) + '" y="' + (b.y + 15.5) + '" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" font-family="system-ui,sans-serif">' + escapeXmlAttr(gBadge) + "</text>";
+      } else if(awsKey){
+        const meta = awsIconMeta(awsKey);
+        const tileBg = (sm.fillColor && sm.fillColor !== "none" && sm.fillColor.toLowerCase() !== "#ffffff") ? safeSvgColor(sm.fillColor, meta.bg) : meta.bg;
+        const iconSize = Math.min(b.width, b.height);
+        const ix = b.x + (b.width - iconSize) / 2;
+        const iy = b.y + (b.height - iconSize) / 2;
+        const scale = (iconSize * 0.78) / 24;
+        const gx = ix + (iconSize - 24 * scale) / 2;
+        const gy = iy + (iconSize - 24 * scale) / 2;
+        shapeMarkup = '<rect x="' + ix.toFixed(1) + '" y="' + iy.toFixed(1) + '" width="' + iconSize.toFixed(1) + '" height="' + iconSize.toFixed(1) + '" rx="8" fill="' + escapeXmlAttr(tileBg) + '" stroke="#ffffff" stroke-width="1.5"/>' +
+          '<g transform="translate(' + gx.toFixed(1) + "," + gy.toFixed(1) + ") scale(" + scale.toFixed(3) + ')">' + meta.glyph + "</g>";
+      } else if(imgHref){
+        shapeMarkup = '<image href="' + escapeXmlAttr(imgHref) + '" x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" preserveAspectRatio="xMidYMid meet"/>';
       } else if(shape === "cloud" || sm.cloud === "1"){
         const x = b.x, y = b.y, w = b.width, h = b.height;
         const dPath = "M " + (x + w * 0.25) + " " + (y + h * 0.28) +
@@ -1602,23 +1697,28 @@
 
       let textMarkup = "";
       if(lines.length > 0){
-        const wrapped = wrapSvgLines(lines, Math.max(40, b.width), fontSize);
-        const lineHeight = fontSize * 1.3;
+        const isBottomLabel = sm.verticalLabelPosition === "bottom" || !!awsKey;
+        const wrapW = isBottomLabel ? Math.max(115, b.width + 44) : Math.max(40, b.width);
+        const wrapped = wrapSvgLines(lines, wrapW, fontSize);
+        const lineHeight = fontSize * 1.28;
         const isSwim = shape === "swimlane" || sm.swimlane === "1";
         const isCyl = shape === "cylinder" || shape === "cylinder3" || sm.cylinder === "1";
         const cylTop = isCyl ? Math.min(20, b.height * 0.32) : 0;
         const startSize = isSwim ? Math.min(b.height, parseFloat(sm.startSize || "28") || 28) : (b.height - cylTop);
-        const align = (sm.align || "center").toLowerCase();
+        const align = isAwsGroup ? "left" : (isBottomLabel ? "center" : (sm.align || "center").toLowerCase());
         const anchor = align === "left" ? "start" : (align === "right" ? "end" : "middle");
-        const tx = align === "left" ? (b.x + 10) : (align === "right" ? (b.x + b.width - 10) : (b.x + b.width / 2));
+        const tx = isAwsGroup ? (b.x + 42) : (align === "left" ? (b.x + 10) : (align === "right" ? (b.x + b.width - 10) : (b.x + b.width / 2)));
         const totalH = wrapped.length * lineHeight;
         let tyStart = b.y + cylTop + (startSize - totalH) / 2 + fontSize * 0.85;
-        if(!isSwim && sm.verticalAlign === "top") tyStart = b.y + 8 + fontSize * 0.85;
+        if(isAwsGroup) tyStart = b.y + 16;
+        else if(isBottomLabel) tyStart = b.y + b.height + 6 + fontSize * 0.85;
+        else if(!isSwim && sm.verticalAlign === "top") tyStart = b.y + 8 + fontSize * 0.85;
         else if(!isSwim && sm.verticalAlign === "bottom") tyStart = b.y + b.height - totalH - 6 + fontSize * 0.85;
+        const labelWeight = isAwsGroup ? "700" : (isBottomLabel ? "600" : fontWeight);
         const tspans = wrapped.map(function(ln, idx){
           return '<tspan x="' + tx + '" y="' + (tyStart + idx * lineHeight).toFixed(1) + '">' + escapeXmlAttr(ln) + "</tspan>";
         }).join("");
-        textMarkup = '<text text-anchor="' + anchor + '" fill="' + escapeXmlAttr(fontColor) + '" font-size="' + fontSize + '" font-weight="' + fontWeight + '"' + fontStyleCss + ' font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif">' + tspans + "</text>";
+        textMarkup = '<text text-anchor="' + anchor + '" fill="' + escapeXmlAttr(fontColor) + '" font-size="' + fontSize + '" font-weight="' + labelWeight + '"' + fontStyleCss + ' font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif">' + tspans + "</text>";
       }
 
       parts.push('<g data-drawio-diagram-id="' + escapeXmlAttr(diagramId) + '" data-drawio-cell-id="' + escapeXmlAttr(v.id) + '" data-drawio-label="' + escapeXmlAttr(labelPlain) + '"' + opacity + ">" + shapeMarkup + textMarkup + "</g>");
