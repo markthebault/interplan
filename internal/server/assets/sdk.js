@@ -1488,7 +1488,7 @@
       includePt(b.x + b.width, b.y + b.height);
       const sm = v.styleMap || {};
       const sh = (sm.shape || sm._shape || "").toLowerCase();
-      if(sm.verticalLabelPosition === "bottom" || sh.indexOf("mxgraph.aws4.") === 0){
+      if(sm.verticalLabelPosition === "bottom" || sh.indexOf("mxgraph.aws4.") === 0 || sh.indexOf("mxgraph.gcp") === 0 || sh.indexOf("mxgraph.azure") === 0 || sh.indexOf("mxgraph.kubernetes") === 0){
         includePt(b.x - 24, b.y + b.height + 42);
         includePt(b.x + b.width + 24, b.y + b.height + 42);
       }
@@ -1530,11 +1530,62 @@
       return id;
     }
 
-    function normalizeAwsIconKey(sm){
+    function normalizeCloudIcon(sm){
       const raw = String(sm.resIcon || sm.prIcon || sm.shape || sm._shape || "").toLowerCase();
-      const idx = raw.indexOf("mxgraph.aws4.");
-      if(idx < 0) return "";
-      return raw.slice(idx + "mxgraph.aws4.".length).replace(/[^a-z0-9_]/g, "");
+      const prefixes = [
+        {p: "mxgraph.aws4.", vendor: "aws"},
+        {p: "mxgraph.gcp2.", vendor: "gcp"},
+        {p: "mxgraph.gcp.", vendor: "gcp"},
+        {p: "mxgraph.azure.", vendor: "azure"},
+        {p: "mxgraph.kubernetes.", vendor: "k8s"}
+      ];
+      for(const item of prefixes){
+        const idx = raw.indexOf(item.p);
+        if(idx >= 0){
+          return {vendor: item.vendor, key: raw.slice(idx + item.p.length).replace(/[^a-z0-9_]/g, "")};
+        }
+      }
+      return null;
+    }
+
+    function cloudIconMeta(vendor, key){
+      if(vendor === "k8s"){
+        const kbg = "#326CE5";
+        const kmap = {
+          pod: {bg: kbg, glyph: '<polygon points="12,4 19,8 19,16 12,20 5,16 5,8" fill="none" stroke="#fff" stroke-width="1.6"/><circle cx="12" cy="12" r="2.8" fill="#fff"/>'},
+          svc: {bg: kbg, glyph: '<circle cx="12" cy="7" r="2.2" fill="#fff"/><circle cx="7" cy="16.5" r="2" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="17" cy="16.5" r="2" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M11 9l-3 5.7M13 9l3 5.7" stroke="#fff" stroke-width="1.5"/>'},
+          ing: {bg: kbg, glyph: '<path d="M4.5 12h10M11.5 8.5L15 12l-3.5 3.5M17.5 6v12" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'},
+          deploy: {bg: kbg, glyph: '<rect x="5" y="5" width="6" height="6" rx="1" fill="#fff"/><rect x="13" y="5" width="6" height="6" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="5" y="13" width="6" height="6" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="13" y="13" width="6" height="6" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/>'},
+          node: {bg: kbg, glyph: '<rect x="5" y="6" width="14" height="5" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="5" y="13" width="14" height="5" rx="1" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="8" cy="8.5" r="0.9" fill="#fff"/><circle cx="8" cy="15.5" r="0.9" fill="#fff"/>'},
+          pv: {bg: kbg, glyph: '<ellipse cx="12" cy="7" rx="6" ry="2.2" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M6 7v10c0 1.2 2.7 2.2 6 2.2s6-1 6-2.2V7" fill="none" stroke="#fff" stroke-width="1.5"/>'},
+          pvc: {bg: kbg, glyph: '<ellipse cx="12" cy="7" rx="6" ry="2.2" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M6 7v10c0 1.2 2.7 2.2 6 2.2s6-1 6-2.2V7" fill="none" stroke="#fff" stroke-width="1.5"/>'}
+        };
+        if(kmap[key]) return kmap[key];
+        const ktag = (key || "k8s").replace(/^(icon|resource|labeled)_?/, "").replace(/_/g, "").slice(0, 4).toUpperCase() || "K8S";
+        return {bg: kbg, glyph: '<polygon points="12,3.5 19.5,7.8 19.5,16.2 12,20.5 4.5,16.2 4.5,7.8" fill="none" stroke="#fff" stroke-width="1.4"/><text x="12" y="14.5" text-anchor="middle" fill="#fff" font-size="6.5" font-weight="700" font-family="system-ui,sans-serif">' + escapeXmlAttr(ktag) + "</text>"};
+      }
+      if(vendor === "gcp" || vendor === "azure"){
+        const vbg = vendor === "gcp" ? "#4285F4" : "#0078D4";
+        const clean = (key || vendor).replace(/^(cloud_|google_|azure_)/, "");
+        if(clean.indexOf("sql") >= 0 || clean.indexOf("spanner") >= 0 || clean.indexOf("cosmos") >= 0 || clean.indexOf("database") >= 0 || clean.indexOf("bigtable") >= 0 || clean.indexOf("firestore") >= 0){
+          return {bg: vbg, glyph: '<ellipse cx="12" cy="6.8" rx="6" ry="2.3" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M6 6.8v10.4c0 1.3 2.7 2.3 6 2.3s6-1 6-2.3V6.8M6 12c0 1.3 2.7 2.3 6 2.3s6-1 6-2.3" fill="none" stroke="#fff" stroke-width="1.6"/>'};
+        }
+        if(clean.indexOf("storage") >= 0 || clean.indexOf("blob") >= 0 || clean.indexOf("bucket") >= 0){
+          return {bg: vbg, glyph: '<path d="M6.5 7.5h11l-1.3 10.5a1.5 1.5 0 0 1-1.5 1.3H9.3a1.5 1.5 0 0 1-1.5-1.3z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/><ellipse cx="12" cy="7.5" rx="5.5" ry="2" fill="none" stroke="#fff" stroke-width="1.5"/>'};
+        }
+        if(clean.indexOf("kubernetes") >= 0 || clean.indexOf("gke") >= 0 || clean.indexOf("aks") >= 0){
+          return {bg: vbg, glyph: '<polygon points="12,4 19,8 19,16 12,20 5,16 5,8" fill="none" stroke="#fff" stroke-width="1.6"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="#fff" stroke-width="1.5"/>'};
+        }
+        if(clean.indexOf("function") >= 0 || clean.indexOf("run") >= 0){
+          return {bg: vbg, glyph: '<path d="M13 4.5L6.5 13h5l-1 6.5L17.5 11h-5z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>'};
+        }
+        if(clean.indexOf("pubsub") >= 0 || clean.indexOf("service_bus") >= 0 || clean.indexOf("event") >= 0){
+          return {bg: vbg, glyph: '<circle cx="12" cy="12" r="2.5" fill="#fff"/><circle cx="6" cy="7.5" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="18" cy="7.5" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="6" cy="16.5" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="18" cy="16.5" r="1.6" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M7.5 8.5l2.7 2M16.5 8.5l-2.7 2M7.5 15.5l2.7-2M16.5 15.5l-2.7-2" stroke="#fff" stroke-width="1.4"/>'};
+        }
+        const vtag = clean.replace(/_/g, "").slice(0, 3).toUpperCase() || vendor.toUpperCase();
+        return {bg: vbg, glyph: '<text x="12" y="15.5" text-anchor="middle" fill="#fff" font-size="7.5" font-weight="700" font-family="system-ui,sans-serif">' + escapeXmlAttr(vtag) + "</text>"};
+      }
+      return awsIconMeta(key);
     }
 
     function awsIconMeta(key){
@@ -1609,7 +1660,8 @@
       const labelPlain = lines.join(" ").slice(0, 140);
 
       const isAwsGroup = shape === "mxgraph.aws4.group" || !!sm.grIcon;
-      const awsKey = !isAwsGroup && (shape === "mxgraph.aws4.resourceicon" || shape === "mxgraph.aws4.producticon" || shape.indexOf("mxgraph.aws4.") === 0 || (sm.resIcon && sm.resIcon.toLowerCase().indexOf("mxgraph.aws4.") === 0) || (sm.prIcon && sm.prIcon.toLowerCase().indexOf("mxgraph.aws4.") === 0)) ? normalizeAwsIconKey(sm) : "";
+      const cloudIcon = !isAwsGroup ? normalizeCloudIcon(sm) : null;
+      const awsKey = cloudIcon ? cloudIcon.key : "";
       const imgHref = (shape === "image" || sm.image) ? safeImageHref(sm.image) : "";
 
       let shapeMarkup = "";
@@ -1631,8 +1683,8 @@
         shapeMarkup = '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" rx="6" fill="' + escapeXmlAttr(gFill) + '" stroke="' + escapeXmlAttr(gColor) + '" stroke-width="' + Math.max(1.5, strokeW) + '"' + gDash + '/>' +
           '<rect x="' + b.x + '" y="' + b.y + '" width="34" height="24" rx="4" fill="' + escapeXmlAttr(gColor) + '"/>' +
           '<text x="' + (b.x + 17) + '" y="' + (b.y + 15.5) + '" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" font-family="system-ui,sans-serif">' + escapeXmlAttr(gBadge) + "</text>";
-      } else if(awsKey){
-        const meta = awsIconMeta(awsKey);
+      } else if(cloudIcon){
+        const meta = cloudIconMeta(cloudIcon.vendor, cloudIcon.key);
         const tileBg = (sm.fillColor && sm.fillColor !== "none" && sm.fillColor.toLowerCase() !== "#ffffff") ? safeSvgColor(sm.fillColor, meta.bg) : meta.bg;
         const iconSize = Math.min(b.width, b.height);
         const ix = b.x + (b.width - iconSize) / 2;
