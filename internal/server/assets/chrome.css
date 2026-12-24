@@ -103,20 +103,28 @@ body.annotating iframe{cursor:crosshair}
 .modal-backdrop.open{display:flex}
 .modal{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow-y:auto;background:#fff;color:#1f2933;border:1px solid #cbd5e1;border-radius:12px;box-shadow:0 20px 60px rgba(15,23,42,.24);padding:18px;display:flex;flex-direction:column;gap:12px}
 .modal h2{font-size:17px;margin:0;color:#111827}
-.modal textarea{background:#fff;color:#1f2933;border-color:#bbc4cf;min-height:110px}
+.modal textarea{background:#fff;color:#1f2933;border-color:#bbc4cf;min-height:84px}
 .modal .target{font-size:12px;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;word-break:break-all}
 .modal-hint{font-size:11px;color:#475569}
-.draw-pad{border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;overflow:hidden;display:flex;flex-direction:column}
+.draw-pad{border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;overflow:visible;display:flex;flex-direction:column}
 .draw-pad[hidden]{display:none}
-.draw-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid #e2e8f0;background:#f1f5f9}
-.draw-group{display:inline-flex;align-items:center;gap:4px}
+.draw-toolbar{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;padding:4px 6px;border-bottom:1px solid #e2e8f0;background:#f1f5f9;border-radius:10px 10px 0 0}
+.draw-group{display:inline-flex;align-items:center;gap:3px}
+.draw-sep{width:1px;height:18px;background:#cbd5e1;margin:0 2px;flex-shrink:0}
 .draw-right{margin-left:auto}
-.draw-toolbar button{padding:4px 8px;font-size:12px;min-height:28px}
-.draw-toolbar button.draw-swatch{width:22px;height:22px;min-width:22px;min-height:22px;padding:0;border-radius:999px;border:2px solid #fff;background:var(--swatch,#dc2626);box-shadow:0 0 0 1px #94a3b8}
-.draw-toolbar button.draw-swatch:hover:not(:disabled),.draw-toolbar button.draw-swatch.active{background:var(--swatch,#dc2626);border-color:#fff}
-.draw-toolbar button.draw-swatch.active{box-shadow:0 0 0 2px #174ea6;transform:scale(1.1)}
-.draw-canvas-wrap{position:relative;background:#fff;background-image:radial-gradient(#e2e8f0 1px,transparent 1px);background-size:16px 16px}
-#modalDrawCanvas{display:block;width:100%;height:210px;cursor:crosshair;touch-action:none}
+.draw-toolbar button.draw-icon-btn{width:28px;height:28px;min-width:28px;min-height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;flex-shrink:0}
+.draw-toolbar button.draw-icon-btn svg{width:15px;height:15px;display:block}
+.draw-color-picker{position:relative;display:inline-flex;align-items:center}
+.draw-color-dot{width:14px;height:14px;border-radius:999px;background:var(--swatch,#dc2626);border:1.5px solid #fff;box-shadow:0 0 0 1px #64748b;display:block}
+.draw-color-popover{position:absolute;top:calc(100% + 6px);left:0;display:inline-flex;align-items:center;gap:6px;padding:6px 8px;background:#fff;border:1px solid #cbd5e1;border-radius:999px;box-shadow:0 10px 28px rgba(15,23,42,.18);z-index:30}
+.draw-color-popover[hidden]{display:none}
+.draw-color-popover button.draw-swatch{width:22px;height:22px;min-width:22px;min-height:22px;padding:0;border-radius:999px;border:2px solid #fff;background:var(--swatch,#dc2626);box-shadow:0 0 0 1px #94a3b8}
+.draw-color-popover button.draw-swatch:hover:not(:disabled),.draw-color-popover button.draw-swatch.active{background:var(--swatch,#dc2626);border-color:#fff}
+.draw-color-popover button.draw-swatch.active{box-shadow:0 0 0 2px #174ea6;transform:scale(1.12)}
+.draw-canvas-wrap{position:relative;background:#fff;background-image:radial-gradient(#e2e8f0 1px,transparent 1px);background-size:16px 16px;border-radius:0 0 10px 10px;overflow:hidden}
+#modalDrawCanvas{display:block;width:100%;height:240px;cursor:crosshair;touch-action:none}
+.icon-action-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.icon-action-btn svg{width:15px;height:15px;flex-shrink:0}
 .drawio-modal-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.55);display:none;align-items:center;justify-content:center;z-index:35;padding:12px}
 .drawio-modal-backdrop.open{display:flex}
 .drawio-modal{width:min(1280px,100%);height:min(880px,100%);background:#fff;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 24px 72px rgba(15,23,42,.38)}
@@ -192,11 +200,16 @@ body.annotating iframe{cursor:crosshair}
   .att-btn{min-width:30px;min-height:30px;font-size:14px}
 
   .modal-backdrop{align-items:flex-end;padding:8px}
-  .modal{width:100%;max-height:calc(100dvh - 16px);border-radius:16px;padding:14px 14px max(14px,env(safe-area-inset-bottom))}
-  .modal .actions button{min-height:44px;padding:8px 10px;font-size:13px;flex:1}
-  #modalDrawCanvas{height:180px}
-  .draw-toolbar button{min-height:34px}
-  .draw-swatch{width:26px;height:26px;min-width:26px;min-height:26px}
+  .modal{width:100%;max-height:calc(100dvh - 16px);border-radius:16px;padding:12px 12px max(12px,env(safe-area-inset-bottom));gap:8px}
+  .modal textarea{min-height:66px}
+  .modal-hint{display:none}
+  .modal .actions{gap:6px}
+  .modal .actions button{min-height:40px;padding:6px 10px;font-size:13px;flex:1;white-space:nowrap}
+  #modalDrawCanvas{height:240px}
+  .draw-toolbar{gap:3px;padding:4px}
+  .draw-sep{height:16px;margin:0 1px}
+  .draw-toolbar button.draw-icon-btn{width:30px;height:30px;min-width:30px;min-height:30px}
+  .draw-color-popover button.draw-swatch{width:26px;height:26px;min-width:26px;min-height:26px}
   .drawio-modal-backdrop{padding:0}
   .drawio-modal{border-radius:0;width:100%;height:100%}
   .ended-banner{inset:50px 0 0}

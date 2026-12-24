@@ -83,36 +83,38 @@
     <div class="draw-pad" id="modalDrawPad" hidden>
       <div class="draw-toolbar" role="toolbar" aria-label="Drawing tools">
         <div class="draw-group">
-          <button type="button" class="draw-tool-btn active" data-draw-tool="pen" aria-pressed="true" title="Freehand pen">Pen</button>
-          <button type="button" class="draw-tool-btn" data-draw-tool="arrow" aria-pressed="false" title="Draw arrow">Arrow</button>
-          <button type="button" class="draw-tool-btn" data-draw-tool="rect" aria-pressed="false" title="Draw box">Box</button>
-          <button type="button" class="draw-tool-btn" data-draw-tool="eraser" aria-pressed="false" title="Eraser">Eraser</button>
+          <button type="button" class="draw-icon-btn draw-tool-btn active" data-draw-tool="pen" aria-label="Pen" aria-pressed="true" title="Pen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.8 2.2a1.4 1.4 0 0 1 2 2L5.5 12.5 2 14l1.5-3.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="draw-icon-btn draw-tool-btn" data-draw-tool="arrow" aria-label="Arrow" aria-pressed="false" title="Arrow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13L13 3M8 3h5v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="draw-icon-btn draw-tool-btn" data-draw-tool="rect" aria-label="Box" aria-pressed="false" title="Box"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+          <button type="button" class="draw-icon-btn draw-tool-btn" data-draw-tool="eraser" aria-label="Eraser" aria-pressed="false" title="Eraser"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3L13.5 7 8 12.5H4.5L2.5 10.5zM6.5 6l4 4M8 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         </div>
-        <div class="draw-group draw-colors" aria-label="Stroke color">
-          <button type="button" class="draw-swatch active" data-draw-color="#dc2626" style="--swatch:#dc2626" aria-label="Red" aria-pressed="true"></button>
-          <button type="button" class="draw-swatch" data-draw-color="#2563eb" style="--swatch:#2563eb" aria-label="Blue" aria-pressed="false"></button>
-          <button type="button" class="draw-swatch" data-draw-color="#0f172a" style="--swatch:#0f172a" aria-label="Black" aria-pressed="false"></button>
-          <button type="button" class="draw-swatch" data-draw-color="#16a34a" style="--swatch:#16a34a" aria-label="Green" aria-pressed="false"></button>
-          <button type="button" class="draw-swatch" data-draw-color="#ea580c" style="--swatch:#ea580c" aria-label="Orange" aria-pressed="false"></button>
-        </div>
-        <div class="draw-group" aria-label="Stroke width">
-          <button type="button" class="draw-size-btn" data-draw-size="2" aria-pressed="false" title="Thin">S</button>
-          <button type="button" class="draw-size-btn active" data-draw-size="4" aria-pressed="true" title="Medium">M</button>
-          <button type="button" class="draw-size-btn" data-draw-size="8" aria-pressed="false" title="Thick">L</button>
+        <span class="draw-sep" aria-hidden="true"></span>
+        <div class="draw-group">
+          <div class="draw-color-picker">
+            <button type="button" class="draw-icon-btn draw-color-trigger" id="modalDrawColorBtn" aria-label="Stroke color" aria-haspopup="true" aria-expanded="false" title="Color"><span class="draw-color-dot" id="modalDrawColorDot" style="--swatch:#dc2626"></span></button>
+            <div class="draw-color-popover" id="modalDrawColorMenu" role="menu" aria-label="Stroke color" hidden>
+              <button type="button" class="draw-swatch active" data-draw-color="#dc2626" style="--swatch:#dc2626" aria-label="Red" aria-pressed="true" title="Red"></button>
+              <button type="button" class="draw-swatch" data-draw-color="#2563eb" style="--swatch:#2563eb" aria-label="Blue" aria-pressed="false" title="Blue"></button>
+              <button type="button" class="draw-swatch" data-draw-color="#0f172a" style="--swatch:#0f172a" aria-label="Black" aria-pressed="false" title="Black"></button>
+              <button type="button" class="draw-swatch" data-draw-color="#16a34a" style="--swatch:#16a34a" aria-label="Green" aria-pressed="false" title="Green"></button>
+              <button type="button" class="draw-swatch" data-draw-color="#ea580c" style="--swatch:#ea580c" aria-label="Orange" aria-pressed="false" title="Orange"></button>
+            </div>
+          </div>
+          <button type="button" class="draw-icon-btn" id="modalDrawSizeBtn" aria-label="Stroke width: Medium" title="Stroke width: Medium (click to cycle)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle id="modalDrawSizeDot" cx="8" cy="8" r="3.5" fill="currentColor"/></svg></button>
         </div>
         <div class="draw-group draw-right">
-          <button type="button" id="modalDrawUndoBtn" disabled>Undo</button>
-          <button type="button" id="modalDrawClearBtn" disabled>Clear</button>
-          <button type="button" id="modalDrawAttachBtn" class="primary" disabled>Attach sketch</button>
+          <button type="button" class="draw-icon-btn" id="modalDrawUndoBtn" aria-label="Undo" title="Undo" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4L2.5 7l3 3M3 7h6.5a3.5 3.5 0 1 1 0 7H7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="draw-icon-btn" id="modalDrawClearBtn" aria-label="Clear canvas" title="Clear" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="draw-icon-btn primary" id="modalDrawAttachBtn" aria-label="Attach sketch" title="Attach sketch now (or click Queue)" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5L6.5 12 13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         </div>
       </div>
       <div class="draw-canvas-wrap">
-        <canvas id="modalDrawCanvas" width="560" height="220" aria-label="Annotation drawing canvas"></canvas>
+        <canvas id="modalDrawCanvas" width="560" height="240" aria-label="Annotation drawing canvas"></canvas>
       </div>
     </div>
     <input type="file" id="modalFileInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
     <div class="modal-hint" id="modalHint" aria-live="polite"></div>
-    <div class="actions"><button id="cancelAnnotation" type="button">Cancel</button><button type="button" id="modalAttachBtn" aria-label="Attach image to annotation" title="Attach or paste image (PNG, JPEG, WebP, GIF)">Attach image</button><button type="button" id="modalDrawToggleBtn" aria-expanded="false" aria-controls="modalDrawPad" title="Draw a sketch to attach with this annotation">Draw</button><button class="primary" id="queueAnnotation" type="button">Queue</button></div>
+    <div class="actions"><button id="cancelAnnotation" type="button">Cancel</button><button type="button" id="modalAttachBtn" class="icon-action-btn" aria-label="Attach image to annotation" title="Attach or paste image (PNG, JPEG, WebP, GIF)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="5.5" cy="6.5" r="1.2" fill="currentColor"/><path d="M3 11.5l3-3 2.3 2.2 2-2 2.7 2.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Image</span></button><button type="button" id="modalDrawToggleBtn" class="icon-action-btn" aria-expanded="false" aria-controls="modalDrawPad" title="Draw a sketch to attach with this annotation"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.8 2.2a1.4 1.4 0 0 1 2 2L5.5 12.5 2 14l1.5-3.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span>Draw</span></button><button class="primary" id="queueAnnotation" type="button">Queue</button></div>
   </div>
 </div>
 <div class="drawio-modal-backdrop" id="drawioModal" aria-hidden="true">

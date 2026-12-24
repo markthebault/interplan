@@ -1533,10 +1533,18 @@
     ctx.restore();
   }
 
+  function closeDrawColorMenu(){
+    const menu = document.getElementById("modalDrawColorMenu");
+    const trigger = document.getElementById("modalDrawColorBtn");
+    if(menu) menu.hidden = true;
+    if(trigger) trigger.setAttribute("aria-expanded", "false");
+  }
+
   function resetDrawingPad(hidePad){
     drawStrokes = [];
     activeDrawStroke = null;
     drawExporting = false;
+    closeDrawColorMenu();
     redrawCanvas(false);
     updateDrawButtons();
     if(hidePad && modalDrawPad){
@@ -1634,6 +1642,7 @@
     modalDrawCanvas.addEventListener("pointerdown", ev => {
       if(sessionEnded || drawExporting) return;
       if(ev.button !== 0 && ev.pointerType === "mouse") return;
+      closeDrawColorMenu();
       ev.preventDefault();
       try { modalDrawCanvas.setPointerCapture(ev.pointerId); } catch {}
       const pt = canvasNormPoint(ev);
@@ -1678,9 +1687,27 @@
       });
     });
 
+    const colorBtn = document.getElementById("modalDrawColorBtn");
+    const colorDot = document.getElementById("modalDrawColorDot");
+    const colorMenu = document.getElementById("modalDrawColorMenu");
+    if(colorBtn && colorMenu){
+      colorBtn.addEventListener("click", ev => {
+        ev.stopPropagation();
+        const nextOpen = colorMenu.hidden;
+        colorMenu.hidden = !nextOpen;
+        colorBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      });
+      document.addEventListener("click", ev => {
+        if(!colorMenu.hidden && !colorMenu.contains(ev.target) && ev.target !== colorBtn && !colorBtn.contains(ev.target)){
+          closeDrawColorMenu();
+        }
+      });
+    }
+
     document.querySelectorAll("[data-draw-color]").forEach(btn => {
       btn.addEventListener("click", () => {
         drawColor = btn.getAttribute("data-draw-color") || "#dc2626";
+        if(colorDot) colorDot.style.setProperty("--swatch", drawColor);
         if(drawTool === "eraser"){
           drawTool = "pen";
           document.querySelectorAll("[data-draw-tool]").forEach(b => {
@@ -1694,19 +1721,28 @@
           b.classList.toggle("active", active);
           b.setAttribute("aria-pressed", active ? "true" : "false");
         });
+        closeDrawColorMenu();
       });
     });
 
-    document.querySelectorAll("[data-draw-size]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        drawSize = parseInt(btn.getAttribute("data-draw-size") || "4", 10) || 4;
-        document.querySelectorAll("[data-draw-size]").forEach(b => {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-pressed", active ? "true" : "false");
-        });
+    const sizeBtn = document.getElementById("modalDrawSizeBtn");
+    const sizeDot = document.getElementById("modalDrawSizeDot");
+    const sizePresets = [
+      {size: 2, r: "2", label: "Thin"},
+      {size: 4, r: "3.5", label: "Medium"},
+      {size: 8, r: "5", label: "Thick"}
+    ];
+    let sizeIdx = 1;
+    if(sizeBtn){
+      sizeBtn.addEventListener("click", () => {
+        sizeIdx = (sizeIdx + 1) % sizePresets.length;
+        const p = sizePresets[sizeIdx];
+        drawSize = p.size;
+        if(sizeDot) sizeDot.setAttribute("r", p.r);
+        sizeBtn.title = "Stroke width: " + p.label + " (click to cycle)";
+        sizeBtn.setAttribute("aria-label", "Stroke width: " + p.label);
       });
-    });
+    }
 
     if(modalDrawUndoBtn) modalDrawUndoBtn.onclick = () => {
       if(!drawStrokes.length) return;
