@@ -10,11 +10,11 @@ var builtinPlaybooks = []protocol.Playbook{
 	{
 		ID:      "diagram",
 		Title:   "Diagram Artifact",
-		Purpose: "Architecture, flows, state machines, embedded draw.io, Mermaid, and SVG node annotation guidance.",
-		UseWhen: "Visualizing architectures, data flows, state machines, or sequence diagrams.",
+		Purpose: "Architecture, flows, state machines, embedded draw.io (default), Mermaid, and SVG node annotation guidance.",
+		UseWhen: "Visualizing architectures, pipelines, data flows, state machines, or sequence diagrams.",
 		Checks: []protocol.PlaybookCheck{
-			{ID: "structure", Instruction: "Use clear nodes and directional relationships in embedded draw.io, Mermaid, or inline SVG diagrams."},
-			{ID: "drawio", Instruction: "Embed draw.io diagrams directly in HTML using <div class=\"interplan-drawio\" data-interplan-drawio=\"<id>\"><script type=\"application/xml\"><mxfile>...</mxfile></script></div>, standard <div class=\"mxgraph\" data-mxgraph='{\"xml\":\"...\"}'></div>, or a sibling file via data-drawio-src=\"diagram.drawio\". Interplan renders them offline as SVG with per-cell annotations and an interactive Edit in draw.io button."},
+			{ID: "structure", Instruction: "Prefer embedded draw.io (<div class=\"interplan-drawio\" data-interplan-drawio=\"<id>\" data-title=\"...\"><script type=\"application/xml\"><mxfile>...</mxfile></script></div>) as the default diagram format instead of CSS card boxes or hand-coded SVG, so reviewers get offline SVG rendering, zoom, multi-page tabs, per-node annotations, and live Edit in draw.io."},
+			{ID: "drawio", Instruction: "Embed draw.io diagrams directly in HTML using <div class=\"interplan-drawio\" data-interplan-drawio=\"<id>\" data-title=\"...\"><script type=\"application/xml\"><mxfile>...</mxfile></script></div>, standard <div class=\"mxgraph\" data-mxgraph='{\"xml\":\"...\"}'></div>, or a sibling file via data-drawio-src=\"diagram.drawio\". Use varied mxCell shapes (rounded=1, rhombus, shape=cylinder3, shape=cloud, shape=hexagon, swimlane, note) and labeled directional edges (edgeStyle=orthogonalEdgeStyle;endArrow=classic)."},
 			{ID: "labels", Instruction: "Use stable node/cell IDs and human-readable labels."},
 			{ID: "anchors", Instruction: "Add data-review-id=\"<id>\" (or data-interplan-drawio=\"<id>\") to diagram containers for stable element annotations."},
 			{ID: "legibility", Instruction: "Keep diagram text legible at 100% zoom without clipping."},
