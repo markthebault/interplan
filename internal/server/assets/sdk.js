@@ -25,6 +25,8 @@
   const dirtyCheckboxNames = new Set();
   const lastSubmittedInputs = new Map();
   const highlightState = new WeakMap();
+  const drawioRegistry = new Map();
+  let drawioAutoSeq = 0;
 
   function postToParent(payload){
     if(window.parent && window.parent !== window){
@@ -229,7 +231,7 @@
 
     const root = document.body || document.documentElement;
     if(root && !truncated && typeof root.querySelectorAll === "function"){
-      const selector = "h1,h2,h3,h4,header,nav,main,aside,footer,section,article,[data-review-id],[data-testid],[data-id],[aria-label],[role],[id]";
+      const selector = "h1,h2,h3,h4,header,nav,main,aside,footer,section,article,[data-review-id],[data-interplan-drawio],.mxgraph,[data-testid],[data-id],[aria-label],[role],[id]";
       const nodes = root.querySelectorAll(selector);
       const landmarks = new Set(["header", "nav", "main", "aside", "footer", "section", "article"]);
       for(const el of nodes){
@@ -237,7 +239,7 @@
         const tag = el.tagName.toLowerCase();
         let desc = tag;
         if(el.id) desc += "#" + el.id;
-        for(const attr of ["data-review-id", "data-testid", "data-id", "role", "aria-label"]){
+        for(const attr of ["data-review-id", "data-interplan-drawio", "data-testid", "data-id", "role", "aria-label"]){
           const val = el.getAttribute(attr);
           if(val) desc += "[" + attr + "=\"" + normalizeSpace(val, 80) + "\"]";
         }
@@ -942,6 +944,13 @@
     if(!rawTarget || isOverlayElement(rawTarget)) return hideAnnotationHoverOutline();
     const actionEl = rawTarget.closest ? rawTarget.closest("[data-interplan-action]") : null;
     if(actionEl) return hideAnnotationHoverOutline();
+    const drawioCtrl = rawTarget.closest ? rawTarget.closest("[data-interplan-drawio-ui]") : null;
+    if(drawioCtrl) return hideAnnotationHoverOutline();
+    const drawioCellHover = rawTarget.closest ? rawTarget.closest("[data-drawio-cell-id]") : null;
+    if(drawioCellHover){
+      updateAnnotationHoverOutline(drawioCellHover);
+      return;
+    }
     const el = pickAnnotationTarget(rawTarget);
     updateAnnotationHoverOutline(el);
   }, true);
@@ -962,6 +971,12 @@
   document.addEventListener("click", function(event){
     const rawTarget = event.target && event.target.nodeType === 1 ? event.target : (event.target ? event.target.parentElement : null);
     if(!rawTarget || isOverlayElement(rawTarget)) return;
+
+    // Always allow embedded draw.io toolbar controls (zoom, page tabs, Edit in draw.io) even in annotate mode
+    const drawioUi = rawTarget.closest ? rawTarget.closest("[data-interplan-drawio-ui]") : null;
+    if(drawioUi){
+      return;
+    }
 
     // Always allow [data-interplan-action] buttons to queue their structured action
     const actionEl = rawTarget.closest ? rawTarget.closest("[data-interplan-action]") : null;
@@ -1030,6 +1045,33 @@
     }
 
     const cell = rawTarget.closest ? rawTarget.closest("td,th") : null;
+    const drawioCellEl = rawTarget.closest ? rawTarget.closest("[data-drawio-cell-id]") : null;
+    if(drawioCellEl){
+      const diagramId = (drawioCellEl.getAttribute("data-drawio-diagram-id") || "").trim();
+      const cellId = (drawioCellEl.getAttribute("data-drawio-cell-id") || "").trim();
+      const cellLabel = (drawioCellEl.getAttribute("data-drawio-label") || "").trim();
+      const container = drawioCellEl.closest ? drawioCellEl.closest("[data-interplan-drawio], .mxgraph") : null;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      const drawioTarget = {
+        kind: "drawio-cell",
+        tag: "g",
+        diagram_id: diagramId,
+        cell_id: cellId,
+        label: cellLabel || ("Cell " + cellId),
+        selector: container ? selectorFor(container) : selectorFor(drawioCellEl),
+        text: cellLabel || ("Cell " + cellId)
+      };
+      if(pendingElementClickTimer) clearTimeout(pendingElementClickTimer);
+      pendingElementClickTimer = setTimeout(function(){
+        pendingElementClickTimer = null;
+        if(!annotate || modalOpen || suppressNextClick) return;
+        if(maybeCaptureSelection()) return;
+        postToParent({type: "interplan:openAnnotation", target: drawioTarget});
+      }, 200);
+      return;
+    }
     const picked = pickAnnotationTarget(rawTarget);
     const el = cell && (!picked || !picked.matches || !picked.matches("[data-review-id],[data-testid],[data-id]")) ? cell : picked;
     if(!el) return;
@@ -1107,6 +1149,10 @@
       commitStructuredInputs(data.fingerprints);
     } else if(data.type === "interplan:revealRevision"){
       revealRevision(data);
+    } else if(data.type === "interplan:drawioSrcLoaded" && typeof data.diagramId === "string"){
+      handleDrawioSrcLoaded(data.diagramId, data.xml || "", data.error || "");
+    } else if(data.type === "interplan:updateDrawioXml" && typeof data.diagramId === "string" && typeof data.xml === "string"){
+      updateDrawioDiagramXml(data.diagramId, data.xml);
     } else if(data.type === "interplan:flashSelector" && typeof data.selector === "string" && data.selector){
       try {
         const el = document.querySelector(data.selector);
@@ -1120,6 +1166,753 @@
     }
   });
 
+  // ---- Embedded draw.io Diagram Parser & Offline SVG Renderer ----
+
+  function ensureDrawioStyles(){
+    if(typeof document === "undefined" || typeof document.createElement !== "function") return;
+    if(document.getElementById("interplan-drawio-styles")) return;
+    const st = document.createElement("style");
+    st.id = "interplan-drawio-styles";
+    st.setAttribute("data-interplan-overlay", "true");
+    st.textContent =
+      ".interplan-drawio-frame{border:1px solid #cbd5e1;border-radius:12px;background:#fff;overflow:hidden;margin:12px 0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}" +
+      ".interplan-drawio-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155}" +
+      ".interplan-drawio-title{font-weight:700;color:#0f172a;margin-right:auto;display:inline-flex;align-items:center;gap:6px}" +
+      ".interplan-drawio-badge{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#1e40af;background:#dbeafe;border:1px solid #bfdbfe;border-radius:999px;padding:1px 7px}" +
+      ".interplan-drawio-tabs{display:inline-flex;gap:4px;flex-wrap:wrap}" +
+      ".interplan-drawio-btn{padding:4px 8px;border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:6px;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer}" +
+      ".interplan-drawio-btn:hover{background:#f1f5f9}" +
+      ".interplan-drawio-btn.active{background:#1e40af;border-color:#1e40af;color:#fff}" +
+      ".interplan-drawio-btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}" +
+      ".interplan-drawio-btn.primary:hover{background:#1d4ed8}" +
+      ".interplan-drawio-viewport{position:relative;overflow:auto;background:#fff;padding:12px;min-height:140px;display:flex;justify-content:center;align-items:flex-start}" +
+      ".interplan-drawio-viewport svg{display:block;max-width:none;height:auto;transition:transform .12s ease;transform-origin:top center}" +
+      ".interplan-drawio-error{padding:16px;font-size:13px;color:#991b1b;background:#fef2f2;border-radius:8px}";
+    if(document.head && typeof document.head.appendChild === "function"){
+      document.head.appendChild(st);
+    } else if(document.documentElement && typeof document.documentElement.appendChild === "function"){
+      document.documentElement.appendChild(st);
+    }
+  }
+
+  function parseDrawioStyle(styleStr){
+    const map = {};
+    const parts = String(styleStr || "").split(";");
+    for(const raw of parts){
+      const part = raw.trim();
+      if(!part) continue;
+      const eq = part.indexOf("=");
+      if(eq < 0){
+        if(!map._shape) map._shape = part;
+        map[part] = "1";
+      } else {
+        const k = part.slice(0, eq).trim();
+        const v = part.slice(eq + 1).trim();
+        if(k) map[k] = v;
+      }
+    }
+    return map;
+  }
+
+  function stripHtmlLabelLines(raw){
+    let s = String(raw || "");
+    if(!s) return [];
+    s = s.replace(/<\s*br\s*\/?>/gi, "\n")
+      .replace(/<\/\s*(div|p|li|h[1-6]|tr)\s*>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, "\"")
+      .replace(/&#39;/gi, "'");
+    const lines = s.split("\n").map(function(l){ return l.replace(/\s+/g, " ").trim(); });
+    while(lines.length && !lines[0]) lines.shift();
+    while(lines.length && !lines[lines.length - 1]) lines.pop();
+    return lines;
+  }
+
+  function wrapSvgLines(lines, maxWidth, fontSize){
+    const charW = Math.max(5.5, fontSize * 0.56);
+    const maxChars = Math.max(8, Math.floor((maxWidth - 14) / charW));
+    const out = [];
+    for(const line of lines){
+      if(!line){ out.push(""); continue; }
+      if(line.length <= maxChars){ out.push(line); continue; }
+      const words = line.split(" ");
+      let cur = "";
+      for(const w of words){
+        if(!cur){ cur = w; }
+        else if((cur.length + 1 + w.length) <= maxChars){ cur += " " + w; }
+        else { out.push(cur); cur = w; }
+      }
+      if(cur) out.push(cur);
+    }
+    return out;
+  }
+
+  function safeSvgColor(val, fallback){
+    const s = String(val || "").trim();
+    if(!s || s === "default" || s === "auto") return fallback;
+    if(s === "none") return "none";
+    if(/^#[0-9a-fA-F]{3,8}$/.test(s) || /^[a-zA-Z]{3,24}$/.test(s) || /^rgba?\([0-9.,%\s]+\)$/.test(s)){
+      return s;
+    }
+    return fallback;
+  }
+
+  async function decompressDrawioDiagramText(rawText){
+    const trimmed = String(rawText || "").trim();
+    if(!trimmed) return "";
+    if(trimmed.startsWith("<")) return trimmed;
+    if(typeof atob !== "function" || typeof DecompressionStream !== "function"){
+      return "";
+    }
+    try {
+      const binStr = atob(trimmed);
+      const bytes = new Uint8Array(binStr.length);
+      for(let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      const ds = new DecompressionStream("deflate-raw");
+      const writer = ds.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      const resp = new Response(ds.readable);
+      const inflated = await resp.text();
+      try {
+        return decodeURIComponent(inflated);
+      } catch {
+        return inflated;
+      }
+    } catch {
+      return "";
+    }
+  }
+
+  function parseMxGraphModelCells(modelEl){
+    const cells = [];
+    if(!modelEl || typeof modelEl.getElementsByTagName !== "function") return cells;
+    const rawCells = Array.from(modelEl.getElementsByTagName("mxCell"));
+    for(const node of rawCells){
+      const id = node.getAttribute("id") || "";
+      const parent = node.getAttribute("parent") || "";
+      const value = node.getAttribute("value") || "";
+      const style = node.getAttribute("style") || "";
+      const isVertex = node.getAttribute("vertex") === "1";
+      const isEdge = node.getAttribute("edge") === "1";
+      const source = node.getAttribute("source") || "";
+      const target = node.getAttribute("target") || "";
+      let geom = null;
+      const childNodes = Array.from(node.childNodes || []);
+      for(const ch of childNodes){
+        if(ch.nodeType === 1 && String(ch.tagName || "").toLowerCase() === "mxgeometry"){
+          geom = {
+            x: parseFloat(ch.getAttribute("x") || "0") || 0,
+            y: parseFloat(ch.getAttribute("y") || "0") || 0,
+            width: parseFloat(ch.getAttribute("width") || "0") || 0,
+            height: parseFloat(ch.getAttribute("height") || "0") || 0,
+            relative: ch.getAttribute("relative") === "1",
+            sourcePoint: null,
+            targetPoint: null,
+            points: []
+          };
+          const gChildren = Array.from(ch.childNodes || []);
+          for(const gc of gChildren){
+            if(gc.nodeType !== 1) continue;
+            const gtag = String(gc.tagName || "").toLowerCase();
+            if(gtag === "mxpoint"){
+              const asAttr = gc.getAttribute("as") || "";
+              const pt = {x: parseFloat(gc.getAttribute("x") || "0") || 0, y: parseFloat(gc.getAttribute("y") || "0") || 0};
+              if(asAttr === "sourcePoint") geom.sourcePoint = pt;
+              else if(asAttr === "targetPoint") geom.targetPoint = pt;
+            } else if(gtag === "array" && (gc.getAttribute("as") || "") === "points"){
+              for(const pc of Array.from(gc.childNodes || [])){
+                if(pc.nodeType === 1 && String(pc.tagName || "").toLowerCase() === "mxpoint"){
+                  geom.points.push({
+                    x: parseFloat(pc.getAttribute("x") || "0") || 0,
+                    y: parseFloat(pc.getAttribute("y") || "0") || 0
+                  });
+                }
+              }
+            }
+          }
+          break;
+        }
+      }
+      // Also support <object label="..." id="..."><mxCell .../></object> wrapper
+      let finalId = id;
+      let finalValue = value;
+      const pNode = node.parentNode;
+      if(pNode && pNode.nodeType === 1){
+        const pTag = String(pNode.tagName || "").toLowerCase();
+        if(pTag === "object" || pTag === "userobject"){
+          if(!finalId && pNode.getAttribute("id")) finalId = pNode.getAttribute("id");
+          if(!finalValue && pNode.getAttribute("label")) finalValue = pNode.getAttribute("label");
+        }
+      }
+      cells.push({
+        id: finalId,
+        parent: parent,
+        value: finalValue,
+        style: style,
+        styleMap: parseDrawioStyle(style),
+        vertex: isVertex,
+        edge: isEdge,
+        source: source,
+        target: target,
+        geom: geom
+      });
+    }
+    return cells;
+  }
+
+  async function parseDrawioPages(xmlText){
+    const raw = String(xmlText || "").trim();
+    if(!raw || typeof DOMParser !== "function") return [];
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(raw, "text/xml");
+    if(!doc || (doc.getElementsByTagName("parsererror") || []).length > 0){
+      return [];
+    }
+    const pages = [];
+    const diagrams = Array.from(doc.getElementsByTagName("diagram"));
+    if(diagrams.length > 0){
+      for(let i = 0; i < diagrams.length; i++){
+        const d = diagrams[i];
+        const name = (d.getAttribute("name") || ("Page " + (i + 1))).trim();
+        let model = d.getElementsByTagName("mxGraphModel")[0] || null;
+        if(!model){
+          const inflated = await decompressDrawioDiagramText(d.textContent || "");
+          if(inflated){
+            const inner = parser.parseFromString(inflated, "text/xml");
+            if(inner) model = inner.getElementsByTagName("mxGraphModel")[0] || null;
+          }
+        }
+        if(model){
+          pages.push({name: name, cells: parseMxGraphModelCells(model)});
+        }
+      }
+    } else {
+      const model = doc.getElementsByTagName("mxGraphModel")[0] || null;
+      if(model){
+        pages.push({name: "Diagram", cells: parseMxGraphModelCells(model)});
+      }
+    }
+    return pages;
+  }
+
+  function escapeXmlAttr(str){
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function rectBorderPoint(box, towardX, towardY){
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const dx = towardX - cx;
+    const dy = towardY - cy;
+    if(Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return {x: cx, y: cy};
+    const hw = Math.max(1, box.width / 2);
+    const hh = Math.max(1, box.height / 2);
+    const tx = Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Infinity;
+    const ty = Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Infinity;
+    const t = Math.min(tx, ty);
+    return {x: cx + dx * t, y: cy + dy * t};
+  }
+
+  function renderDrawioPageToSvgString(page, diagramId){
+    const rawCells = Array.isArray(page && page.cells) ? page.cells : [];
+    const cells = rawCells.map(function(c){
+      if(!c || typeof c !== "object") return c;
+      if(c.styleMap && typeof c.styleMap === "object") return c;
+      return Object.assign({}, c, {styleMap: typeof c.style === "string" ? parseDrawioStyle(c.style) : (c.style && typeof c.style === "object" ? c.style : {})});
+    });
+    const byId = new Map();
+    for(const c of cells){
+      if(c.id) byId.set(c.id, c);
+    }
+
+    // Compute absolute coordinates for vertices (recursively adding parent offsets)
+    const absPos = new Map();
+    function getAbsBox(cell){
+      if(!cell || !cell.geom) return null;
+      if(absPos.has(cell.id)) return absPos.get(cell.id);
+      let x = cell.geom.x;
+      let y = cell.geom.y;
+      if(cell.parent && cell.parent !== "0" && cell.parent !== "1"){
+        const p = byId.get(cell.parent);
+        if(p && p.vertex && p.geom){
+          const pb = getAbsBox(p);
+          if(pb){
+            x += pb.x;
+            y += pb.y;
+          }
+        }
+      }
+      const box = {x: x, y: y, width: cell.geom.width, height: cell.geom.height};
+      if(cell.id) absPos.set(cell.id, box);
+      return box;
+    }
+
+    const edgeLabelsByParent = new Map();
+    const vertices = [];
+    const edges = [];
+    for(const c of cells){
+      if(c.vertex && c.geom){
+        if(c.styleMap.edgeLabel === "1" || (c.parent && byId.get(c.parent) && byId.get(c.parent).edge)){
+          if(c.parent) edgeLabelsByParent.set(c.parent, c);
+          continue;
+        }
+        getAbsBox(c);
+        vertices.push(c);
+      } else if(c.edge){
+        edges.push(c);
+      }
+    }
+
+    // Compute bounding box
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    function includePt(x, y){
+      if(!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if(x < minX) minX = x;
+      if(y < minY) minY = y;
+      if(x > maxX) maxX = x;
+      if(y > maxY) maxY = y;
+    }
+    for(const v of vertices){
+      const b = absPos.get(v.id);
+      if(!b) continue;
+      includePt(b.x, b.y);
+      includePt(b.x + b.width, b.y + b.height);
+    }
+    for(const e of edges){
+      if(e.geom){
+        if(e.geom.sourcePoint) includePt(e.geom.sourcePoint.x, e.geom.sourcePoint.y);
+        if(e.geom.targetPoint) includePt(e.geom.targetPoint.x, e.geom.targetPoint.y);
+        for(const pt of e.geom.points) includePt(pt.x, pt.y);
+      }
+    }
+    if(!Number.isFinite(minX)){
+      minX = 0; minY = 0; maxX = 480; maxY = 200;
+    }
+    const pad = 28;
+    const vx = Math.floor(minX - pad);
+    const vy = Math.floor(minY - pad);
+    const vw = Math.max(240, Math.ceil(maxX - minX + pad * 2));
+    const vh = Math.max(120, Math.ceil(maxY - minY + pad * 2));
+
+    const markerPrefix = "ipd-" + String(diagramId || "d").replace(/[^a-zA-Z0-9_-]/g, "");
+    const defs = [];
+    const markerIds = new Map();
+    function ensureArrowMarker(kind, color, isStart){
+      const k = (isStart ? "s-" : "e-") + kind + "-" + color.replace(/[^a-zA-Z0-9]/g, "");
+      if(markerIds.has(k)) return markerIds.get(k);
+      const id = markerPrefix + "-" + k;
+      markerIds.set(k, id);
+      const orient = isStart ? "auto-start-reverse" : "auto";
+      if(kind === "open"){
+        defs.push('<marker id="' + id + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="' + orient + '"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="' + escapeXmlAttr(color) + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>');
+      } else if(kind === "diamond"){
+        defs.push('<marker id="' + id + '" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="' + orient + '"><path d="M 1 6 L 6 2 L 11 6 L 6 10 z" fill="' + escapeXmlAttr(color) + '"/></marker>');
+      } else if(kind === "oval"){
+        defs.push('<marker id="' + id + '" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="' + orient + '"><circle cx="5" cy="5" r="3.5" fill="' + escapeXmlAttr(color) + '"/></marker>');
+      } else {
+        defs.push('<marker id="' + id + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="' + orient + '"><path d="M 0 1 L 10 5 L 0 9 z" fill="' + escapeXmlAttr(color) + '"/></marker>');
+      }
+      return id;
+    }
+
+    const parts = [];
+    // Render vertices first (containers/parents appear earlier in mxGraphModel)
+    for(const v of vertices){
+      const b = absPos.get(v.id);
+      if(!b) continue;
+      const sm = v.styleMap;
+      const isTextOnly = sm.text === "1" || sm._shape === "text";
+      const fill = safeSvgColor(sm.fillColor, isTextOnly ? "none" : "#ffffff");
+      const stroke = safeSvgColor(sm.strokeColor, isTextOnly ? "none" : "#334155");
+      const strokeW = Math.max(0.5, parseFloat(sm.strokeWidth || "1.5") || 1.5);
+      const dashed = sm.dashed === "1" ? ' stroke-dasharray="6 4"' : "";
+      const opVal = sm.opacity !== undefined ? parseFloat(sm.opacity) : NaN;
+      const opacity = Number.isFinite(opVal) ? (' opacity="' + Math.max(0, Math.min(1, opVal / 100)) + '"') : "";
+      const fontColor = safeSvgColor(sm.fontColor, "#0f172a");
+      const fontSize = Math.max(9, Math.min(36, parseFloat(sm.fontSize || "13") || 13));
+      const fontStyleBits = parseInt(sm.fontStyle || "0", 10) || 0;
+      const fontWeight = (fontStyleBits & 1) ? "700" : (sm.swimlane === "1" ? "700" : "500");
+      const fontStyleCss = (fontStyleBits & 2) ? ' font-style="italic"' : "";
+      const shape = (sm.shape || sm._shape || "").toLowerCase();
+      const lines = stripHtmlLabelLines(v.value);
+      const labelPlain = lines.join(" ").slice(0, 140);
+
+      let shapeMarkup = "";
+      if(isTextOnly){
+        shapeMarkup = '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" fill="transparent" stroke="none"/>';
+      } else if(shape === "ellipse" || sm.ellipse === "1"){
+        shapeMarkup = '<ellipse cx="' + (b.x + b.width / 2) + '" cy="' + (b.y + b.height / 2) + '" rx="' + (b.width / 2) + '" ry="' + (b.height / 2) + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
+      } else if(shape === "rhombus" || shape === "diamond" || sm.rhombus === "1"){
+        const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+        const pts = cx + "," + b.y + " " + (b.x + b.width) + "," + cy + " " + cx + "," + (b.y + b.height) + " " + b.x + "," + cy;
+        shapeMarkup = '<polygon points="' + pts + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
+      } else if(shape === "cylinder" || shape === "cylinder3" || sm.cylinder === "1"){
+        const ry = Math.min(12, b.height * 0.2);
+        const rx = b.width / 2;
+        const x1 = b.x, x2 = b.x + b.width, y1 = b.y + ry, y2 = b.y + b.height - ry;
+        const dPath = "M " + x1 + " " + y1 + " A " + rx + " " + ry + " 0 0 1 " + x2 + " " + y1 +
+          " L " + x2 + " " + y2 + " A " + rx + " " + ry + " 0 0 1 " + x1 + " " + y2 + " Z";
+        const topArc = "M " + x1 + " " + y1 + " A " + rx + " " + ry + " 0 0 0 " + x2 + " " + y1;
+        shapeMarkup = '<path d="' + dPath + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>' +
+          '<path d="' + topArc + '" fill="none" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"/>';
+      } else if(shape === "hexagon" || sm.hexagon === "1"){
+        const inset = Math.min(20, b.width * 0.22);
+        const cy = b.y + b.height / 2;
+        const pts = (b.x + inset) + "," + b.y + " " + (b.x + b.width - inset) + "," + b.y + " " + (b.x + b.width) + "," + cy + " " +
+          (b.x + b.width - inset) + "," + (b.y + b.height) + " " + (b.x + inset) + "," + (b.y + b.height) + " " + b.x + "," + cy;
+        shapeMarkup = '<polygon points="' + pts + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
+      } else if(shape === "parallelogram" || sm.parallelogram === "1"){
+        const slant = Math.min(20, b.width * 0.18);
+        const pts = (b.x + slant) + "," + b.y + " " + (b.x + b.width) + "," + b.y + " " + (b.x + b.width - slant) + "," + (b.y + b.height) + " " + b.x + "," + (b.y + b.height);
+        shapeMarkup = '<polygon points="' + pts + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
+      } else if(shape === "cloud" || sm.cloud === "1"){
+        const x = b.x, y = b.y, w = b.width, h = b.height;
+        const dPath = "M " + (x + w * 0.25) + " " + (y + h * 0.28) +
+          " C " + (x + w * 0.05) + " " + (y + h * 0.28) + " " + (x + w * 0.02) + " " + (y + h * 0.56) + " " + (x + w * 0.16) + " " + (y + h * 0.68) +
+          " C " + (x + w * 0.08) + " " + (y + h * 0.88) + " " + (x + w * 0.34) + " " + (y + h * 0.96) + " " + (x + w * 0.48) + " " + (y + h * 0.85) +
+          " C " + (x + w * 0.62) + " " + (y + h * 0.98) + " " + (x + w * 0.88) + " " + (y + h * 0.88) + " " + (x + w * 0.84) + " " + (y + h * 0.68) +
+          " C " + (x + w * 0.98) + " " + (y + h * 0.56) + " " + (x + w * 0.94) + " " + (y + h * 0.24) + " " + (x + w * 0.74) + " " + (y + h * 0.24) +
+          " C " + (x + w * 0.68) + " " + (y + h * 0.04) + " " + (x + w * 0.34) + " " + (y + h * 0.04) + " " + (x + w * 0.25) + " " + (y + h * 0.28) + " Z";
+        shapeMarkup = '<path d="' + dPath + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
+      } else if(shape === "swimlane" || sm.swimlane === "1"){
+        const startSize = Math.min(b.height, parseFloat(sm.startSize || "28") || 28);
+        const rx = sm.rounded === "1" ? 8 : 2;
+        shapeMarkup = '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" rx="' + rx + '" fill="#ffffff" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>' +
+          '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + startSize + '" rx="' + rx + '" fill="' + escapeXmlAttr(fill === "#ffffff" ? "#f1f5f9" : fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"/>';
+      } else if(shape === "note" || sm.note === "1"){
+        const fold = Math.min(16, b.width * 0.2, b.height * 0.25);
+        const x1 = b.x, y1 = b.y, x2 = b.x + b.width, y2 = b.y + b.height;
+        const dPath = "M " + x1 + " " + y1 + " L " + (x2 - fold) + " " + y1 + " L " + x2 + " " + (y1 + fold) + " L " + x2 + " " + y2 + " L " + x1 + " " + y2 + " Z";
+        const foldPath = "M " + (x2 - fold) + " " + y1 + " L " + (x2 - fold) + " " + (y1 + fold) + " L " + x2 + " " + (y1 + fold);
+        shapeMarkup = '<path d="' + dPath + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>' +
+          '<path d="' + foldPath + '" fill="none" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"/>';
+      } else {
+        const rx = sm.rounded === "1" ? Math.min(12, b.height * 0.22, parseFloat(sm.arcSize || "8") || 8) : 2;
+        shapeMarkup = '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.width + '" height="' + b.height + '" rx="' + rx + '" fill="' + escapeXmlAttr(fill) + '" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '"' + dashed + '/>';
+      }
+
+      let textMarkup = "";
+      if(lines.length > 0){
+        const wrapped = wrapSvgLines(lines, Math.max(40, b.width), fontSize);
+        const lineHeight = fontSize * 1.3;
+        const isSwim = shape === "swimlane" || sm.swimlane === "1";
+        const startSize = isSwim ? Math.min(b.height, parseFloat(sm.startSize || "28") || 28) : b.height;
+        const align = (sm.align || "center").toLowerCase();
+        const anchor = align === "left" ? "start" : (align === "right" ? "end" : "middle");
+        const tx = align === "left" ? (b.x + 10) : (align === "right" ? (b.x + b.width - 10) : (b.x + b.width / 2));
+        const totalH = wrapped.length * lineHeight;
+        let tyStart = b.y + (startSize - totalH) / 2 + fontSize * 0.85;
+        if(!isSwim && sm.verticalAlign === "top") tyStart = b.y + 8 + fontSize * 0.85;
+        else if(!isSwim && sm.verticalAlign === "bottom") tyStart = b.y + b.height - totalH - 6 + fontSize * 0.85;
+        const tspans = wrapped.map(function(ln, idx){
+          return '<tspan x="' + tx + '" y="' + (tyStart + idx * lineHeight).toFixed(1) + '">' + escapeXmlAttr(ln) + "</tspan>";
+        }).join("");
+        textMarkup = '<text text-anchor="' + anchor + '" fill="' + escapeXmlAttr(fontColor) + '" font-size="' + fontSize + '" font-weight="' + fontWeight + '"' + fontStyleCss + ' font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif">' + tspans + "</text>";
+      }
+
+      parts.push('<g data-drawio-diagram-id="' + escapeXmlAttr(diagramId) + '" data-drawio-cell-id="' + escapeXmlAttr(v.id) + '" data-drawio-label="' + escapeXmlAttr(labelPlain) + '"' + opacity + ">" + shapeMarkup + textMarkup + "</g>");
+    }
+
+    // Render edges
+    for(const e of edges){
+      const sm = e.styleMap;
+      const stroke = safeSvgColor(sm.strokeColor, "#475569");
+      const strokeW = Math.max(1, parseFloat(sm.strokeWidth || "1.6") || 1.6);
+      const dashed = sm.dashed === "1" ? ' stroke-dasharray="6 4"' : "";
+      const srcBox = e.source ? absPos.get(e.source) : null;
+      const tgtBox = e.target ? absPos.get(e.target) : null;
+      const midPts = (e.geom && Array.isArray(e.geom.points)) ? e.geom.points.slice() : [];
+
+      let startPt = e.geom && e.geom.sourcePoint ? {x: e.geom.sourcePoint.x, y: e.geom.sourcePoint.y} : null;
+      let endPt = e.geom && e.geom.targetPoint ? {x: e.geom.targetPoint.x, y: e.geom.targetPoint.y} : null;
+
+      if(srcBox && !startPt){
+        const ex = parseFloat(sm.exitX), ey = parseFloat(sm.exitY);
+        if(Number.isFinite(ex) && Number.isFinite(ey)){
+          startPt = {x: srcBox.x + srcBox.width * ex, y: srcBox.y + srcBox.height * ey};
+        } else {
+          const nextRef = midPts.length ? midPts[0] : (endPt || (tgtBox ? {x: tgtBox.x + tgtBox.width / 2, y: tgtBox.y + tgtBox.height / 2} : null));
+          startPt = nextRef ? rectBorderPoint(srcBox, nextRef.x, nextRef.y) : {x: srcBox.x + srcBox.width / 2, y: srcBox.y + srcBox.height / 2};
+        }
+      }
+      if(tgtBox && !endPt){
+        const nx = parseFloat(sm.entryX), ny = parseFloat(sm.entryY);
+        if(Number.isFinite(nx) && Number.isFinite(ny)){
+          endPt = {x: tgtBox.x + tgtBox.width * nx, y: tgtBox.y + tgtBox.height * ny};
+        } else {
+          const prevRef = midPts.length ? midPts[midPts.length - 1] : (startPt || (srcBox ? {x: srcBox.x + srcBox.width / 2, y: srcBox.y + srcBox.height / 2} : null));
+          endPt = prevRef ? rectBorderPoint(tgtBox, prevRef.x, prevRef.y) : {x: tgtBox.x + tgtBox.width / 2, y: tgtBox.y + tgtBox.height / 2};
+        }
+      }
+      if(!startPt || !endPt) continue;
+
+      const pts = [startPt].concat(midPts, [endPt]);
+      let pathD = "";
+      const isOrtho = String(sm.edgeStyle || "").toLowerCase().indexOf("orthogonal") >= 0 || String(sm.edgeStyle || "").toLowerCase().indexOf("elbow") >= 0;
+      if(pts.length === 2 && isOrtho && Math.abs(pts[0].x - pts[1].x) > 4 && Math.abs(pts[0].y - pts[1].y) > 4){
+        const mx = (pts[0].x + pts[1].x) / 2;
+        pathD = "M " + pts[0].x.toFixed(1) + " " + pts[0].y.toFixed(1) + " L " + mx.toFixed(1) + " " + pts[0].y.toFixed(1) + " L " + mx.toFixed(1) + " " + pts[1].y.toFixed(1) + " L " + pts[1].x.toFixed(1) + " " + pts[1].y.toFixed(1);
+      } else if(sm.curved === "1" && pts.length === 3){
+        pathD = "M " + pts[0].x.toFixed(1) + " " + pts[0].y.toFixed(1) + " Q " + pts[1].x.toFixed(1) + " " + pts[1].y.toFixed(1) + " " + pts[2].x.toFixed(1) + " " + pts[2].y.toFixed(1);
+      } else {
+        pathD = pts.map(function(p, idx){ return (idx === 0 ? "M " : "L ") + p.x.toFixed(1) + " " + p.y.toFixed(1); }).join(" ");
+      }
+
+      const endArrow = (sm.endArrow || "classic").toLowerCase();
+      const startArrow = (sm.startArrow || "none").toLowerCase();
+      const markerEndAttr = endArrow !== "none" ? (' marker-end="url(#' + ensureArrowMarker(endArrow, stroke, false) + ')"') : "";
+      const markerStartAttr = startArrow !== "none" ? (' marker-start="url(#' + ensureArrowMarker(startArrow, stroke, true) + ')"') : "";
+
+      const childLabelCell = edgeLabelsByParent.get(e.id);
+      const rawEdgeVal = e.value || (childLabelCell ? childLabelCell.value : "");
+      const labelLines = stripHtmlLabelLines(rawEdgeVal);
+      const labelPlain = labelLines.join(" ").slice(0, 140);
+
+      let labelMarkup = "";
+      if(labelLines.length > 0){
+        const midIdx = Math.floor(pts.length / 2);
+        const pA = pts[Math.max(0, midIdx - 1)];
+        const pB = pts[Math.min(pts.length - 1, midIdx)];
+        const lx = (pA.x + pB.x) / 2;
+        const ly = (pA.y + pB.y) / 2;
+        const text = labelLines.join(" ");
+        const bw = Math.max(28, text.length * 6.8 + 12);
+        const bh = 20;
+        labelMarkup = '<rect x="' + (lx - bw / 2).toFixed(1) + '" y="' + (ly - bh / 2).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh + '" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#e2e8f0" stroke-width="1"/>' +
+          '<text x="' + lx.toFixed(1) + '" y="' + (ly + 4).toFixed(1) + '" text-anchor="middle" fill="' + escapeXmlAttr(safeSvgColor(sm.fontColor, "#334155")) + '" font-size="11" font-weight="600" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif">' + escapeXmlAttr(text) + "</text>";
+      }
+
+      parts.push('<g data-drawio-diagram-id="' + escapeXmlAttr(diagramId) + '" data-drawio-cell-id="' + escapeXmlAttr(e.id) + '" data-drawio-label="' + escapeXmlAttr(labelPlain || "Edge") + '">' +
+        '<path d="' + pathD + '" fill="none" stroke="transparent" stroke-width="12"/>' +
+        '<path d="' + pathD + '" fill="none" stroke="' + escapeXmlAttr(stroke) + '" stroke-width="' + strokeW + '" stroke-linecap="round" stroke-linejoin="round"' + dashed + markerStartAttr + markerEndAttr + "/>" +
+        labelMarkup + "</g>");
+    }
+
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + vx + " " + vy + " " + vw + " " + vh + '" width="' + vw + '" height="' + vh + '" role="img" aria-label="' + escapeXmlAttr(page.name || diagramId || "draw.io diagram") + '">' +
+      "<defs>" + defs.join("") + "</defs>" +
+      parts.join("") +
+      "</svg>";
+  }
+
+  function extractInlineDrawioXml(container){
+    if(!container) return "";
+    // 1. Standard draw.io .mxgraph data-mxgraph='{"xml":"..."}'
+    const mxAttr = typeof container.getAttribute === "function" ? container.getAttribute("data-mxgraph") : "";
+    if(mxAttr){
+      try {
+        const parsed = JSON.parse(mxAttr);
+        if(parsed && typeof parsed.xml === "string" && parsed.xml.trim()){
+          return parsed.xml.trim();
+        }
+      } catch {}
+    }
+    // 2. <script type="application/xml"> or <script type="text/xml"> or .drawio-xml inside container
+    if(typeof container.querySelector === "function"){
+      const scriptEl = container.querySelector('script[type="application/xml"], script[type="text/xml"], script.drawio-xml');
+      if(scriptEl && scriptEl.textContent && scriptEl.textContent.trim()){
+        return scriptEl.textContent.trim();
+      }
+      const tmplEl = container.querySelector("template");
+      if(tmplEl && tmplEl.innerHTML && tmplEl.innerHTML.indexOf("<mx") >= 0){
+        return tmplEl.innerHTML.trim();
+      }
+      const rawMx = container.querySelector("mxfile, mxGraphModel, mxgraphmodel");
+      if(rawMx && rawMx.outerHTML){
+        if(rawMx.style) rawMx.style.display = "none";
+        return rawMx.outerHTML.trim();
+      }
+    }
+    return "";
+  }
+
+  async function renderDrawioContainer(entry){
+    if(!entry || !entry.container) return;
+    ensureDrawioStyles();
+    const pages = await parseDrawioPages(entry.xml);
+    entry.pages = pages;
+    if(entry.pageIndex >= pages.length) entry.pageIndex = 0;
+
+    let frameEl = entry.frameEl;
+    if(!frameEl){
+      frameEl = document.createElement("div");
+      frameEl.className = "interplan-drawio-frame";
+      frameEl.setAttribute("data-interplan-drawio-rendered", "true");
+      entry.container.appendChild(frameEl);
+      entry.frameEl = frameEl;
+    }
+    frameEl.innerHTML = "";
+
+    const bar = document.createElement("div");
+    bar.className = "interplan-drawio-bar";
+    bar.setAttribute("data-interplan-drawio-ui", "true");
+
+    const titleWrap = document.createElement("span");
+    titleWrap.className = "interplan-drawio-title";
+    const titleText = document.createElement("span");
+    titleText.textContent = entry.title || entry.id;
+    titleWrap.appendChild(titleText);
+    const badge = document.createElement("span");
+    badge.className = "interplan-drawio-badge";
+    badge.textContent = "draw.io";
+    titleWrap.appendChild(badge);
+    bar.appendChild(titleWrap);
+
+    if(pages.length > 1){
+      const tabs = document.createElement("div");
+      tabs.className = "interplan-drawio-tabs";
+      pages.forEach(function(p, idx){
+        const tb = document.createElement("button");
+        tb.type = "button";
+        tb.className = "interplan-drawio-btn" + (idx === entry.pageIndex ? " active" : "");
+        tb.textContent = p.name || ("Page " + (idx + 1));
+        tb.onclick = function(){
+          entry.pageIndex = idx;
+          renderDrawioContainer(entry);
+        };
+        tabs.appendChild(tb);
+      });
+      bar.appendChild(tabs);
+    }
+
+    const viewport = document.createElement("div");
+    viewport.className = "interplan-drawio-viewport";
+
+    const zoomOut = document.createElement("button");
+    zoomOut.type = "button";
+    zoomOut.className = "interplan-drawio-btn";
+    zoomOut.textContent = "−";
+    zoomOut.title = "Zoom out";
+    const zoomReset = document.createElement("button");
+    zoomReset.type = "button";
+    zoomReset.className = "interplan-drawio-btn";
+    zoomReset.textContent = Math.round(entry.zoom * 100) + "%";
+    zoomReset.title = "Reset zoom";
+    const zoomIn = document.createElement("button");
+    zoomIn.type = "button";
+    zoomIn.className = "interplan-drawio-btn";
+    zoomIn.textContent = "+";
+    zoomIn.title = "Zoom in";
+
+    function applyZoom(next){
+      entry.zoom = Math.max(0.4, Math.min(2.5, next));
+      zoomReset.textContent = Math.round(entry.zoom * 100) + "%";
+      const svg = viewport.querySelector("svg");
+      if(svg && svg.style){
+        svg.style.transform = entry.zoom === 1 ? "" : ("scale(" + entry.zoom.toFixed(2) + ")");
+      }
+    }
+    zoomOut.onclick = function(){ applyZoom(entry.zoom - 0.15); };
+    zoomReset.onclick = function(){ applyZoom(1); };
+    zoomIn.onclick = function(){ applyZoom(entry.zoom + 0.15); };
+    bar.appendChild(zoomOut);
+    bar.appendChild(zoomReset);
+    bar.appendChild(zoomIn);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "interplan-drawio-btn primary";
+    editBtn.textContent = "Edit in draw.io";
+    editBtn.onclick = function(){
+      postToParent({
+        type: "interplan:openDrawioEditor",
+        diagramId: entry.id,
+        title: entry.title || entry.id,
+        xml: entry.xml,
+        selector: selectorFor(entry.container)
+      });
+    };
+    bar.appendChild(editBtn);
+    frameEl.appendChild(bar);
+
+    if(!pages.length){
+      const err = document.createElement("div");
+      err.className = "interplan-drawio-error";
+      err.textContent = entry.error || "Could not parse draw.io XML diagram.";
+      viewport.appendChild(err);
+    } else {
+      viewport.innerHTML = renderDrawioPageToSvgString(pages[entry.pageIndex], entry.id);
+      applyZoom(entry.zoom);
+    }
+    frameEl.appendChild(viewport);
+  }
+
+  function handleDrawioSrcLoaded(diagramId, xml, errMsg){
+    const entry = drawioRegistry.get(diagramId);
+    if(!entry) return;
+    if(errMsg){
+      entry.error = errMsg;
+      entry.xml = "";
+    } else {
+      entry.error = "";
+      entry.xml = xml;
+    }
+    renderDrawioContainer(entry);
+  }
+
+  function updateDrawioDiagramXml(diagramId, xml){
+    const entry = drawioRegistry.get(diagramId);
+    if(!entry) return;
+    entry.xml = xml;
+    entry.error = "";
+    renderDrawioContainer(entry);
+  }
+
+  function initDrawioDiagrams(){
+    if(typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+    // Auto-wrap bare <mxfile> tags pasted directly in HTML body
+    const bareMxFiles = Array.from(document.querySelectorAll("mxfile"));
+    for(const mx of bareMxFiles){
+      if(!mx || (mx.closest && mx.closest("[data-interplan-drawio], .interplan-drawio, .mxgraph"))) continue;
+      if(!mx.parentNode || typeof document.createElement !== "function") continue;
+      const wrapper = document.createElement("div");
+      wrapper.className = "interplan-drawio";
+      const bareId = (mx.getAttribute("id") || "").trim() || ("drawio-" + (++drawioAutoSeq));
+      wrapper.setAttribute("data-interplan-drawio", bareId);
+      const bareTitle = (mx.getAttribute("name") || mx.getAttribute("data-title") || bareId).trim();
+      if(bareTitle) wrapper.setAttribute("data-title", bareTitle);
+      mx.parentNode.insertBefore(wrapper, mx);
+      wrapper.appendChild(mx);
+      if(mx.style) mx.style.display = "none";
+    }
+    const nodes = Array.from(document.querySelectorAll("[data-interplan-drawio], .interplan-drawio, .mxgraph[data-mxgraph], [data-drawio-src]"));
+    for(const el of nodes){
+      if(!el || el.getAttribute("data-interplan-drawio-init") === "true") continue;
+      el.setAttribute("data-interplan-drawio-init", "true");
+      const rawId = (el.getAttribute("data-interplan-drawio") || el.id || "").trim();
+      const id = rawId || ("drawio-" + (++drawioAutoSeq));
+      const title = (el.getAttribute("data-title") || el.getAttribute("aria-label") || id).trim();
+      const inlineXml = extractInlineDrawioXml(el);
+      const src = (el.getAttribute("data-drawio-src") || "").trim();
+      const entry = {
+        id: id,
+        title: title,
+        container: el,
+        xml: inlineXml,
+        src: src,
+        pages: [],
+        pageIndex: 0,
+        zoom: 1,
+        error: "",
+        frameEl: null
+      };
+      drawioRegistry.set(id, entry);
+      if(inlineXml){
+        renderDrawioContainer(entry);
+      } else if(src){
+        postToParent({type: "interplan:fetchDrawioSrc", diagramId: id, src: src});
+      }
+    }
+  }
+
   window.interplan = {
     key: key,
     queuePrompt: queuePrompt,
@@ -1129,13 +1922,17 @@
     commitStructuredInputs: commitStructuredInputs,
     discoverRevisions: discoverRevisions,
     revealRevision: revealRevision,
-    extractTableTargetMeta: extractTableTargetMeta
+    extractTableTargetMeta: extractTableTargetMeta,
+    parseDrawioPages: parseDrawioPages,
+    renderDrawioPageToSvgString: renderDrawioPageToSvgString,
+    initDrawioDiagrams: initDrawioDiagrams
   };
 
   function initReport(){
     applyAnnotateState(annotate);
     reportDocumentMeta();
     discoverRevisions();
+    initDrawioDiagrams();
     if(exploreDefault){
       postToParent({type: "interplan:config", annotateDefault: "off", exploreDefault: true});
     }

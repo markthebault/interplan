@@ -170,7 +170,7 @@ func TestDesignGuidanceTOONAndJSON(t *testing.T) {
 	for _, s := range resp.Design.Snippets {
 		snippets[s.Name] = s
 	}
-	for _, name := range []string{"revisions-legend", "explore-default", "action-button"} {
+	for _, name := range []string{"revisions-legend", "explore-default", "action-button", "drawio-diagram"} {
 		s, ok := snippets[name]
 		if !ok {
 			t.Fatalf("missing design snippet %q", name)
@@ -187,6 +187,9 @@ func TestDesignGuidanceTOONAndJSON(t *testing.T) {
 	}
 	if !strings.Contains(snippets["action-button"].Markup, "data-interplan-action") {
 		t.Fatalf("action-button snippet missing data-interplan-action: %s", snippets["action-button"].Markup)
+	}
+	if !strings.Contains(snippets["drawio-diagram"].Markup, "data-interplan-drawio") || !strings.Contains(snippets["drawio-diagram"].Markup, "<mxfile>") {
+		t.Fatalf("drawio-diagram snippet missing draw.io markup: %s", snippets["drawio-diagram"].Markup)
 	}
 	if resp.NextStep == "" {
 		t.Fatalf("expected non-empty NextStep")

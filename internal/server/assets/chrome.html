@@ -80,9 +80,49 @@
     <div class="target" id="modalTarget"></div>
     <div class="att-strip" id="modalAttachments"></div>
     <textarea id="annotationText" aria-label="Element annotation" placeholder="Annotation for this UI element (paste or drop screenshots here)"></textarea>
+    <div class="draw-pad" id="modalDrawPad" hidden>
+      <div class="draw-toolbar" role="toolbar" aria-label="Drawing tools">
+        <div class="draw-group">
+          <button type="button" class="draw-tool-btn active" data-draw-tool="pen" aria-pressed="true" title="Freehand pen">Pen</button>
+          <button type="button" class="draw-tool-btn" data-draw-tool="arrow" aria-pressed="false" title="Draw arrow">Arrow</button>
+          <button type="button" class="draw-tool-btn" data-draw-tool="rect" aria-pressed="false" title="Draw box">Box</button>
+          <button type="button" class="draw-tool-btn" data-draw-tool="eraser" aria-pressed="false" title="Eraser">Eraser</button>
+        </div>
+        <div class="draw-group draw-colors" aria-label="Stroke color">
+          <button type="button" class="draw-swatch active" data-draw-color="#dc2626" style="--swatch:#dc2626" aria-label="Red" aria-pressed="true"></button>
+          <button type="button" class="draw-swatch" data-draw-color="#2563eb" style="--swatch:#2563eb" aria-label="Blue" aria-pressed="false"></button>
+          <button type="button" class="draw-swatch" data-draw-color="#0f172a" style="--swatch:#0f172a" aria-label="Black" aria-pressed="false"></button>
+          <button type="button" class="draw-swatch" data-draw-color="#16a34a" style="--swatch:#16a34a" aria-label="Green" aria-pressed="false"></button>
+          <button type="button" class="draw-swatch" data-draw-color="#ea580c" style="--swatch:#ea580c" aria-label="Orange" aria-pressed="false"></button>
+        </div>
+        <div class="draw-group" aria-label="Stroke width">
+          <button type="button" class="draw-size-btn" data-draw-size="2" aria-pressed="false" title="Thin">S</button>
+          <button type="button" class="draw-size-btn active" data-draw-size="4" aria-pressed="true" title="Medium">M</button>
+          <button type="button" class="draw-size-btn" data-draw-size="8" aria-pressed="false" title="Thick">L</button>
+        </div>
+        <div class="draw-group draw-right">
+          <button type="button" id="modalDrawUndoBtn" disabled>Undo</button>
+          <button type="button" id="modalDrawClearBtn" disabled>Clear</button>
+          <button type="button" id="modalDrawAttachBtn" class="primary" disabled>Attach sketch</button>
+        </div>
+      </div>
+      <div class="draw-canvas-wrap">
+        <canvas id="modalDrawCanvas" width="560" height="220" aria-label="Annotation drawing canvas"></canvas>
+      </div>
+    </div>
     <input type="file" id="modalFileInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
     <div class="modal-hint" id="modalHint" aria-live="polite"></div>
-    <div class="actions"><button id="cancelAnnotation" type="button">Cancel</button><button type="button" id="modalAttachBtn" aria-label="Attach image to annotation" title="Attach or paste image (PNG, JPEG, WebP, GIF)">Attach image</button><button class="primary" id="queueAnnotation" type="button">Queue</button></div>
+    <div class="actions"><button id="cancelAnnotation" type="button">Cancel</button><button type="button" id="modalAttachBtn" aria-label="Attach image to annotation" title="Attach or paste image (PNG, JPEG, WebP, GIF)">Attach image</button><button type="button" id="modalDrawToggleBtn" aria-expanded="false" aria-controls="modalDrawPad" title="Draw a sketch to attach with this annotation">Draw</button><button class="primary" id="queueAnnotation" type="button">Queue</button></div>
+  </div>
+</div>
+<div class="drawio-modal-backdrop" id="drawioModal" aria-hidden="true">
+  <div class="drawio-modal" role="dialog" aria-modal="true" aria-labelledby="drawioModalTitle">
+    <div class="drawio-modal-bar">
+      <strong id="drawioModalTitle">Edit draw.io diagram</strong>
+      <span class="drawio-modal-status" id="drawioModalStatus" aria-live="polite">Loading editor...</span>
+      <button type="button" id="drawioModalClose">Close</button>
+    </div>
+    <iframe id="drawioFrame" title="draw.io diagram editor" src="about:blank"></iframe>
   </div>
 </div>
 <script id="interplan-config" type="application/json">{{.ConfigJSON}}</script>
