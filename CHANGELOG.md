@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/markthebault/interplan/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* add embedded draw.io diagrams and annotation drawing canvas ([#12](https://github.com/markthebault/interplan/issues/12)) ([7825cc4](https://github.com/markthebault/interplan/commit/7825cc47bbfe1d661fad25e956c475c8e8eea831))
+
 ## [0.4.0](https://github.com/markthebault/interplan/compare/v0.3.0...v0.4.0) (2026-12-22)
 
 
